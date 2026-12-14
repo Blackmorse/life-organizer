@@ -1,7 +1,10 @@
 //! Outbound Telegram transport. Never expose/log URLs: they contain the bot token.
 mod morning;
 mod voice;
-use crate::service::{MessageSender, NotificationError};
+use crate::{
+    bot_commands::TODAY_COMMAND,
+    service::{MessageSender, NotificationError},
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use std::time::Duration;
@@ -40,13 +43,27 @@ struct TelegramResponse {
 #[async_trait]
 impl MessageSender for TelegramSender {
     async fn send(&self, recipient: i64, messages: &[String]) -> Result<(), NotificationError> {
-        for (index, text) in messages.iter().enumerate() {
+        self.send_with_daily_summary(recipient, messages, &[]).await
+    }
+
+    async fn send_with_daily_summary(
+        &self,
+        recipient: i64,
+        intro: &[String],
+        summary: &[String],
+    ) -> Result<(), NotificationError> {
+        for (index, text) in intro.iter().chain(summary).enumerate() {
+            let mut body =
+                serde_json::json!({"chat_id": recipient, "text": text, "parse_mode": "HTML"});
+            if index >= intro.len() {
+                body["reply_markup"] = serde_json::json!({"inline_keyboard": [[
+                    {"text": "Show /today", "callback_data": TODAY_COMMAND}
+                ]]});
+            }
             let response = self
                 .client
                 .post(&self.endpoint)
-                .json(
-                    &serde_json::json!({"chat_id": recipient, "text": text, "parse_mode": "HTML"}),
-                )
+                .json(&body)
                 .send()
                 .await
                 .map_err(|_| NotificationError::DeliveryFailed)?;
@@ -280,6 +297,38 @@ mod tests {
                 json!({"chat_id":123,"text":"Second", "parse_mode":"HTML"}),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn daily_summary_attaches_today_button_to_each_chunk_only() {
+        let bot = FakeBot::new(vec![(StatusCode::OK, json!({"ok":true})); 3]).await;
+        bot.sender
+            .send_with_daily_summary(
+                123,
+                &["Completed: Build".into()],
+                &[
+                    "<b>Tasks for today are ready!</b>".into(),
+                    "Progress".into(),
+                ],
+            )
+            .await
+            .unwrap();
+        let requests = bot.state.requests.lock().unwrap();
+        assert_eq!(
+            requests[0],
+            json!({"chat_id":123,"text":"Completed: Build","parse_mode":"HTML"})
+        );
+        for (request, text) in requests[1..]
+            .iter()
+            .zip(["<b>Tasks for today are ready!</b>", "Progress"])
+        {
+            assert_eq!(
+                *request,
+                json!({"chat_id":123,"text":text,"parse_mode":"HTML","reply_markup":{"inline_keyboard":[[
+                    {"text":"Show /today","callback_data":"/today"}
+                ]]}})
+            );
+        }
     }
 
     #[tokio::test]

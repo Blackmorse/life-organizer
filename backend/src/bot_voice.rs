@@ -82,9 +82,8 @@ async fn send_reply(
     bot: &dyn MorningBot,
     reply: AssistantReply,
 ) -> Result<(), NotificationError> {
-    let mut messages = text_messages(&reply.text);
-    messages.extend(reply.daily_messages);
-    bot.send(sender, &messages).await
+    bot.send_with_daily_summary(sender, &text_messages(&reply.text), &reply.daily_messages)
+        .await
 }
 
 fn plain_reply(text: String) -> AssistantReply {
