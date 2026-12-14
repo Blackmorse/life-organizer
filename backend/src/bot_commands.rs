@@ -7,6 +7,8 @@ use crate::{
 use sqlx::PgPool;
 use std::sync::Arc;
 
+pub(crate) const TODAY_COMMAND: &str = "/today";
+
 pub struct BotMessage {
     pub sender: i64,
     pub private_chat: Option<i64>,
@@ -50,16 +52,7 @@ impl BotCommands {
                 }
                 vec!["No unanswered morning offer is available. Offers appear at 08:00 and expire at the next local 02:00. Use /today to check your current list or the Mini App to add tasks.".into()]
             }
-            Some("/today") => {
-                let user = PgUserDao::new(self.pool.clone()).get_or_create(message.sender).await?;
-                let daily = DailyService::new(Arc::new(PgDailyDao::new(self.pool.clone(), user.id)));
-                let messages = daily.current_messages().await?;
-                if messages.is_empty() {
-                    vec!["No tasks in Tasks of the day yet. Use /morning to show an unanswered morning offer, or open the Mini App to add tasks. Use /today to check again.".into()]
-                } else {
-                    messages
-                }
-            }
+            Some(TODAY_COMMAND) => return self.today(message.sender, sender).await,
             Some("/remind") => {
                 let user = PgUserDao::new(self.pool.clone()).get_or_create(message.sender).await?;
                 let messages = BacklogService::new(Arc::new(PgBacklogDao::new(self.pool.clone(), user.id)))
@@ -76,6 +69,26 @@ impl BotCommands {
             _ => return Ok(()),
         };
         sender.send(message.sender, &messages).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn today(
+        &self,
+        recipient: i64,
+        sender: &(impl MorningBot + ?Sized),
+    ) -> Result<(), ServiceError> {
+        let user = PgUserDao::new(self.pool.clone())
+            .get_or_create(recipient)
+            .await?;
+        let daily = DailyService::new(Arc::new(PgDailyDao::new(self.pool.clone(), user.id)));
+        let messages = daily.current_messages().await?;
+        if messages.is_empty() {
+            sender.send(recipient, &["No tasks in Tasks of the day yet. Use /morning to show an unanswered morning offer, or open the Mini App to add tasks. Use /today to check again.".into()]).await?;
+        } else {
+            sender
+                .send_with_daily_summary(recipient, &[], &messages)
+                .await?;
+        }
         Ok(())
     }
 }

@@ -810,16 +810,34 @@ async fn today_command_resolves_live_owned_daily_work_and_accepted_schedules_wit
     steps[1].description = "Release now".into();
     db.tasks().replace_subtasks(id, &steps).await.unwrap();
     bot.updates.lock().unwrap().extend([
-        command(2, TELEGRAM_ID, Some(TELEGRAM_ID), "/today"),
-        command(3, other.telegram_id, Some(other.telegram_id), "/today"),
+        today_button(2, TELEGRAM_ID, None),
+        today_button(3, other.telegram_id, Some(TELEGRAM_ID)),
+        today_button(4, TELEGRAM_ID, Some(TELEGRAM_ID)),
+        command(5, other.telegram_id, Some(other.telegram_id), "/today"),
     ]);
     worker.poll().await.unwrap();
     let sent = bot.messages.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1].0, TELEGRAM_ID);
     assert!(sent[1].1.concat().contains("Release now"));
     assert!(!sent[1].1.concat().contains("Ship &amp; verify"));
     assert_eq!(sent[2].0, other.telegram_id);
     assert!(sent[2].1.concat().contains("Other user's task"));
     assert!(!sent[2].1.concat().contains("Build"));
+    assert_eq!(bot.answers.lock().unwrap().len(), 3);
+}
+
+fn today_button(id: i64, sender: i64, private_chat: Option<i64>) -> BotUpdate {
+    BotUpdate {
+        id,
+        message: None,
+        callback: Some(BotCallback {
+            id: id.to_string(),
+            sender,
+            private_chat,
+            data: "/today".into(),
+        }),
+    }
 }
 
 #[tokio::test]
@@ -858,12 +876,12 @@ async fn commands_help_new_users_and_ignore_nonprivate_mismatched_and_unrelated_
 }
 
 #[tokio::test]
-async fn failed_command_delivery_does_not_replay_or_block_callbacks() {
+async fn failed_today_button_delivery_does_not_replay_or_block_callbacks() {
     let db = TestDb::new().await;
     let bot = Arc::new(FakeBot::default());
     *bot.fail.lock().unwrap() = true;
     bot.updates.lock().unwrap().extend([
-        command(1, TELEGRAM_ID, Some(TELEGRAM_ID), "/today"),
+        today_button(1, TELEGRAM_ID, Some(TELEGRAM_ID)),
         BotUpdate {
             id: 2,
             message: None,
@@ -880,7 +898,7 @@ async fn failed_command_delivery_does_not_replay_or_block_callbacks() {
         .await
         .unwrap();
     assert_eq!(bot.messages.lock().unwrap().len(), 1);
-    assert_eq!(bot.answers.lock().unwrap().len(), 1);
+    assert_eq!(bot.answers.lock().unwrap().len(), 2);
     MorningWorker::new(db.pool.clone(), bot.clone())
         .poll()
         .await

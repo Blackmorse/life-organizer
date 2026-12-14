@@ -73,6 +73,15 @@ pub(super) fn backlog_messages(items: &[crate::domain::BacklogTask]) -> Vec<Stri
 #[async_trait]
 pub trait MessageSender: Send + Sync {
     async fn send(&self, recipient: i64, messages: &[String]) -> Result<(), NotificationError>;
+
+    async fn send_with_daily_summary(
+        &self,
+        recipient: i64,
+        intro: &[String],
+        summary: &[String],
+    ) -> Result<(), NotificationError> {
+        self.send(recipient, &[intro, summary].concat()).await
+    }
 }
 
 #[derive(Debug, Clone, Copy, thiserror::Error)]

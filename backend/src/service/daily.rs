@@ -45,7 +45,9 @@ impl DailyService {
                 "Add tasks or subtasks to Tasks of the day before finalizing.",
             ));
         }
-        sender.send(recipient, &messages).await?;
+        sender
+            .send_with_daily_summary(recipient, &[], &messages)
+            .await?;
         Ok(())
     }
     pub async fn current_messages(&self) -> Result<Vec<String>, ServiceError> {

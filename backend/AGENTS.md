@@ -244,10 +244,13 @@ progress bar plus percentage (both rounded down). Each selected task or subtask
 counts once across ordinary, scheduled, and reminder work; context-only parent
 headings do not count. The footer appears once at the end, including when the report
 spans multiple messages, and is shared by finalization, `/today`, and completion
-reports. Morning offers do not show daily progress.
+reports. Each daily-summary chunk has a **Show /today** inline button. Tapping
+it in the user's private bot chat sends the current list, even from an older
+summary, using the same user-scoped handler as the typed command. Morning offers
+do not show daily progress.
 Morning offers share the same category/task hierarchy. All descriptions are
-HTML-escaped, including multiline category names. The adapter uses `parse_mode: "HTML"`
-without inline keyboards. Long summaries split at 4096 rendered UTF-16 units,
+HTML-escaped, including multiline category names. The adapter uses `parse_mode: "HTML"`.
+Long summaries split at 4096 rendered UTF-16 units,
 preserving full descriptions with balanced tags and intact entities.
 Empty/expired lists return `400` without sending. Unstarted/blocked bot chats return
 `400` with Start/unblock guidance; other delivery errors return sanitized `502`.

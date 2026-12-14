@@ -1,7 +1,7 @@
 //! Durable morning-offer orchestration. Telegram transport and SQL stay behind
 //! their own boundaries; callbacks never trust a client-supplied owner.
 use crate::{
-    bot_commands::{BotCommands, BotMessage},
+    bot_commands::{BotCommands, BotMessage, TODAY_COMMAND},
     dao::{
         PgBacklogDao,
         morning::{Decision, MorningStore},
@@ -130,7 +130,14 @@ impl MorningWorker {
             if update.id < offset {
                 continue;
             }
-            if let Some(callback) = update.callback {
+            let today_callback = update.callback.as_ref().filter(|callback| {
+                callback.data == TODAY_COMMAND
+                    && callback.sender > 0
+                    && callback.private_chat == Some(callback.sender)
+            });
+            if let Some(callback) = update.callback.as_ref()
+                && today_callback.is_none()
+            {
                 let text = if let Some((id, yes)) = parse_choice(&callback.data)
                     .filter(|_| callback.private_chat == Some(callback.sender))
                 {
@@ -153,6 +160,17 @@ impl MorningWorker {
             // above are durable and idempotent if this write needs a retry.
             offset = update.id + 1;
             self.store.advance(offset).await?;
+            if let Some(callback) = today_callback {
+                let _ = self
+                    .bot
+                    .answer(&callback.id, "Showing today's tasks…")
+                    .await;
+                let result = self
+                    .commands
+                    .today(callback.sender, self.bot.as_ref())
+                    .await;
+                self.report_command_error(callback.sender, result).await;
+            }
             if let Some(message) = update.message.as_ref()
                 && message.voice.is_some()
                 && let Some(speech) = &self.speech
@@ -178,26 +196,31 @@ impl MorningWorker {
             }
             if let Some(message) = update.message
                 && message.voice.is_none()
-                && let Err(error) = self.commands.handle(&message, self.bot.as_ref()).await
             {
-                // Do not replay a possibly partially delivered summary or let
-                // one failed command block later commands and callbacks.
-                if !matches!(error, ServiceError::Notification(_)) {
-                    let _ = self
-                        .bot
-                        .send(
-                            message.sender,
-                            &["Could not load tasks. Please retry your command.".into()],
-                        )
-                        .await;
-                }
-                eprintln!("Bot command failed; the user can retry the command.");
+                let result = self.commands.handle(&message, self.bot.as_ref()).await;
+                self.report_command_error(message.sender, result).await;
             }
         }
         // Decisions are committed and offsets advanced before follow-up delivery.
         // A failed reminder retries via its lease rather than replaying a callback.
         self.deliver_backlogs().await?;
         Ok(())
+    }
+
+    async fn report_command_error(&self, recipient: i64, result: Result<(), ServiceError>) {
+        if let Err(error) = result {
+            // One failed command must not block later commands and callbacks.
+            if !matches!(error, ServiceError::Notification(_)) {
+                let _ = self
+                    .bot
+                    .send(
+                        recipient,
+                        &["Could not load tasks. Please retry your command.".into()],
+                    )
+                    .await;
+            }
+            eprintln!("Bot command failed; the user can retry the command.");
+        }
     }
 }
 
