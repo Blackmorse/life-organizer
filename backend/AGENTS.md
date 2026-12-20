@@ -232,7 +232,9 @@ verified Telegram ID, never a client-supplied chat ID. One user-scoped SQL snaps
 resolves unexpired picks with current task/subtask descriptions and completion
 flags, ordered by task ID and current subtask order. The application formats a
 HTML "Tasks for today are ready!" list with bold 📁 category headings, indented
-bold task headings, and selected subtasks indented one level deeper. Category-free
+task headings, and selected subtasks indented one level deeper. Task and subtask
+labels use Telegram inline code (`<code>`) for tap-to-copy on supporting clients.
+Status marks and indentation stay outside the copied text. Category-free
 scheduled work appears under 🔁 Scheduled, including its occurrence subtasks.
 Whole-task picks appear once; when both a legacy task pick and its steps
 are picked, steps appear below the same heading. Selected work uses 🔹 for

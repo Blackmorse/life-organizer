@@ -1,4 +1,5 @@
 use crate::domain::{DailyTaskSource, DailyTaskSummary};
+use TextStyle::{Bold, Code, Plain};
 use async_trait::async_trait;
 
 pub(crate) fn reminder_alert_messages(
@@ -7,10 +8,10 @@ pub(crate) fn reminder_alert_messages(
     let zone = crate::planning::zone(&alert.timezone).expect("validated saved timezone");
     let local = alert.due_at.with_timezone(&zone);
     let mut html = HtmlMessages::default();
-    html.append("⏰ Reminder: unfinished task", true);
-    html.append("\n\n", false);
-    html.append(&alert.description, true);
-    html.append("\n", false);
+    html.append("⏰ Reminder: unfinished task", Bold);
+    html.append("\n\n", Plain);
+    html.append(&alert.description, Bold);
+    html.append("\n", Plain);
     let due = if alert.all_day {
         format!(
             "Due today — {} · All day ({})",
@@ -24,7 +25,7 @@ pub(crate) fn reminder_alert_messages(
             alert.timezone
         )
     };
-    html.append(&due, false);
+    html.append(&due, Plain);
     html.flush();
     html.messages
 }
@@ -34,35 +35,35 @@ pub(super) fn backlog_messages(items: &[crate::domain::BacklogTask]) -> Vec<Stri
         return Vec::new();
     }
     let mut html = HtmlMessages::default();
-    html.append("Still on your plan — outside Tasks of the day", true);
-    html.append("\n\n", false);
+    html.append("Still on your plan — outside Tasks of the day", Bold);
+    html.append("\n\n", Plain);
     let mut previous = None;
     let mut previous_category = None;
     for item in items {
         if previous != Some(item.urgency) {
             if previous.is_some() {
-                html.append("\n", false);
+                html.append("\n", Plain);
             }
             let heading = match item.urgency {
                 crate::domain::TaskUrgency::Soon => "🔥 Soon — within days",
                 crate::domain::TaskUrgency::Upcoming => "📅 Upcoming — within weeks",
                 crate::domain::TaskUrgency::Someday => "🌱 Someday",
             };
-            html.append(heading, true);
-            html.append("\n", false);
+            html.append(heading, Bold);
+            html.append("\n", Plain);
             previous = Some(item.urgency);
             previous_category = None;
         }
         if previous_category != Some(item.category_id) {
             if previous_category.is_some() {
-                html.append("\n", false);
+                html.append("\n", Plain);
             }
-            html.append(&indented(&format!("📁 {}", item.category), 1), true);
-            html.append("\n", false);
+            html.append(&indented(&format!("📁 {}", item.category), 1), Bold);
+            html.append("\n", Plain);
             previous_category = Some(item.category_id);
         }
-        html.append(&indented(&format!("🔹 {}", item.description), 2), true);
-        html.append("\n", false);
+        html.append(&indented(&format!("🔹 {}", item.description), 2), Bold);
+        html.append("\n", Plain);
     }
     html.flush();
     html.messages
@@ -110,16 +111,14 @@ pub(super) fn daily_messages(items: &[DailyTaskSummary]) -> Vec<String> {
         "□".repeat(10 - filled),
         completed * 100 / total,
     );
-    summary_messages(items, "Tasks for today are ready!", &footer)
-}
-
-pub(crate) fn summary_messages(
-    items: &[DailyTaskSummary],
-    title: &str,
-    footer: &str,
-) -> Vec<String> {
     let mut html = HtmlMessages::default();
-    append_summary(&mut html, items, title, footer);
+    append_summary(
+        &mut html,
+        items,
+        "Tasks for today are ready!",
+        &footer,
+        Code,
+    );
     html.flush();
     html.messages
 }
@@ -151,19 +150,25 @@ pub(crate) fn morning_messages(
     ] {
         if !section.is_empty() {
             if !html.current.is_empty() {
-                html.append("\n\n", false);
+                html.append("\n\n", Plain);
             }
-            append_summary(&mut html, section, title, footer);
+            append_summary(&mut html, section, title, footer, Bold);
         }
     }
     if !items.is_empty() {
-        html.append("\n\nAdd these tasks from Suggested tasks for today to Tasks of the day? Use /morning to show this offer again.", false);
+        html.append("\n\nAdd these tasks from Suggested tasks for today to Tasks of the day? Use /morning to show this offer again.", Plain);
     }
     html.flush();
     html.messages
 }
 
-fn append_summary(html: &mut HtmlMessages, items: &[DailyTaskSummary], title: &str, footer: &str) {
+fn append_summary(
+    html: &mut HtmlMessages,
+    items: &[DailyTaskSummary],
+    title: &str,
+    footer: &str,
+    parent_style: TextStyle,
+) {
     let mut categories = std::collections::BTreeMap::<
         (DailyTaskSource, Option<i64>),
         std::collections::BTreeMap<i64, Vec<&DailyTaskSummary>>,
@@ -176,8 +181,9 @@ fn append_summary(html: &mut HtmlMessages, items: &[DailyTaskSummary], title: &s
             .or_default()
             .push(item);
     }
-    html.append(title, true);
-    html.append("\n\n", false);
+    html.append(title, Bold);
+    html.append("\n\n", Plain);
+    let subtask_style = if let Code = parent_style { Code } else { Plain };
     for ((source, _), groups) in categories {
         let heading = match source {
             DailyTaskSource::Ordinary => {
@@ -186,26 +192,23 @@ fn append_summary(html: &mut HtmlMessages, items: &[DailyTaskSummary], title: &s
             DailyTaskSource::Scheduled => "🔁 Scheduled".into(),
             DailyTaskSource::Reminder => "⏰ Reminders".into(),
         };
-        html.append(&indented(&heading, 0), true);
-        html.append("\n", false);
+        html.append(&indented(&heading, 0), Bold);
+        html.append("\n", Plain);
         for group in groups.values() {
             // Context-only parents get a task icon rather than a completion mark.
             let parent = group.iter().find(|item| item.subtask.is_none());
             let prefix = parent.map_or("📋 ", |item| if item.completed { "✅ " } else { "🔹 " });
-            html.append(&indented(&format!("{prefix}{}", group[0].task), 1), true);
-            html.append("\n", false);
-            for item in group.iter().filter(|item| item.subtask.is_some()) {
-                let mark = if item.completed { "✅" } else { "🔹" };
-                html.append(
-                    &indented(&format!("{mark} {}", item.subtask.as_ref().unwrap()), 2),
-                    false,
-                );
-                html.append("\n", false);
+            html.append_task_line(prefix, &group[0].task, 1, parent_style);
+            for item in group {
+                if let Some(name) = &item.subtask {
+                    let prefix = if item.completed { "✅ " } else { "🔹 " };
+                    html.append_task_line(prefix, name, 2, subtask_style);
+                }
             }
-            html.append("\n", false);
+            html.append("\n", Plain);
         }
     }
-    html.append(footer, false);
+    html.append(footer, Plain);
 }
 
 // NBSP indentation survives Telegram rendering; continuation lines stay nested.
@@ -213,6 +216,15 @@ fn indented(text: &str, depth: usize) -> String {
     let padding = "\u{a0}".repeat(depth * 4);
     format!("{padding}{}", text.replace('\n', &format!("\n{padding}  ")))
 }
+
+#[derive(Clone, Copy)]
+enum TextStyle {
+    Plain,
+    Bold,
+    Code,
+}
+
+const TELEGRAM_MESSAGE_LIMIT: usize = 4096;
 
 /// Split rendered text, never raw HTML. Each message has balanced tags and whole
 /// escaped entities; the 4096-unit limit applies after parsing HTML entities.
@@ -233,15 +245,35 @@ impl HtmlMessages {
         self.units = 0;
     }
 
-    fn append(&mut self, text: &str, bold: bool) {
+    fn append_task_line(&mut self, prefix: &str, name: &str, depth: usize, style: TextStyle) {
+        if let Code = style {
+            // Copy only the name, preserving even embedded newlines and backticks.
+            let prefix = indented(prefix, depth);
+            let length = prefix.encode_utf16().count() + name.encode_utf16().count();
+            if self.units + length > TELEGRAM_MESSAGE_LIMIT {
+                self.flush();
+            }
+            self.append(&prefix, Plain);
+            self.append(name, Code);
+        } else {
+            self.append(&indented(&format!("{prefix}{name}"), depth), style);
+        }
+        self.append("\n", Plain);
+    }
+
+    fn append(&mut self, text: &str, style: TextStyle) {
         let length = text.encode_utf16().count();
-        if length <= 4096 && self.units + length > 4096 {
+        // Code spans already reserve room with their task-line prefix.
+        if length <= TELEGRAM_MESSAGE_LIMIT
+            && self.units + length > TELEGRAM_MESSAGE_LIMIT
+            && !matches!(style, Code)
+        {
             self.flush();
         }
         let mut segment = String::new();
         for character in text.chars() {
-            if self.units + character.len_utf16() > 4096 {
-                self.append_segment(&segment, bold);
+            if self.units + character.len_utf16() > TELEGRAM_MESSAGE_LIMIT {
+                self.append_segment(&segment, style);
                 segment.clear();
                 self.flush();
             }
@@ -253,20 +285,21 @@ impl HtmlMessages {
             }
             self.units += character.len_utf16();
         }
-        self.append_segment(&segment, bold);
+        self.append_segment(&segment, style);
     }
 
-    fn append_segment(&mut self, segment: &str, bold: bool) {
+    fn append_segment(&mut self, segment: &str, style: TextStyle) {
         if segment.is_empty() {
             return;
         }
-        if bold {
-            self.current.push_str("<b>");
-        }
+        let (open, close) = match style {
+            Plain => ("", ""),
+            Bold => ("<b>", "</b>"),
+            Code => ("<code>", "</code>"),
+        };
+        self.current.push_str(open);
         self.current.push_str(segment);
-        if bold {
-            self.current.push_str("</b>");
-        }
+        self.current.push_str(close);
     }
 }
 
@@ -296,6 +329,7 @@ mod tests {
         assert!(text.find("Yesterday").unwrap() < text.find("Add these tasks").unwrap());
         assert!(text.ends_with("Use /morning to show this offer again."));
         assert!(!text.contains("Progress today:"));
+        assert!(!text.contains("<code>"));
 
         let messages = morning_messages(&[item(&"😀<&>".repeat(3000))], &[], &[item("Yesterday")]);
         assert!(messages.len() > 1);
@@ -373,9 +407,14 @@ mod tests {
         };
         let messages = daily_messages(std::slice::from_ref(&item));
         assert!(messages.len() > 1);
-        let visible = |part: &str| {
+        let strip_tags = |part: &str| {
             part.replace("<b>", "")
                 .replace("</b>", "")
+                .replace("<code>", "")
+                .replace("</code>", "")
+        };
+        let visible = |part: &str| {
+            strip_tags(part)
                 .replace("&lt;", "<")
                 .replace("&gt;", ">")
                 .replace("&amp;", "&")
@@ -383,7 +422,11 @@ mod tests {
         for part in &messages {
             assert!(visible(part).encode_utf16().count() <= 4096);
             assert_eq!(part.matches("<b>").count(), part.matches("</b>").count());
-            assert!(!part.replace("<b>", "").replace("</b>", "").contains('<'));
+            assert_eq!(
+                part.matches("<code>").count(),
+                part.matches("</code>").count()
+            );
+            assert!(!strip_tags(part).contains('<'));
             assert!(
                 !part
                     .replace("&lt;", "")
@@ -416,7 +459,7 @@ mod tests {
             completed,
         };
         let messages = daily_messages(&[
-            item(1, "Build <app>", Some("Design & plan"), false),
+            item(1, "Build <app>", Some("Design `UI`\n& plan"), false),
             item(1, "Build <app>", Some("Ship"), true),
             item(2, "Clean", None, false),
             item(3, "Build <app>", None, true),
@@ -425,7 +468,7 @@ mod tests {
         assert_eq!(
             messages,
             vec![format!(
-                "<b>Tasks for today are ready!</b>\n\n<b>📁 Work &lt;&amp;&gt;</b>\n<b>{indent}📋 Build &lt;app&gt;</b>\n{indent}{indent}🔹 Design &amp; plan\n{indent}{indent}✅ Ship\n\n<b>{indent}🔹 Clean</b>\n\n<b>{indent}✅ Build &lt;app&gt;</b>\n{indent}{indent}🔹 Follow up\n\nProgress today: 2/5 tasks completed\n■■■■□□□□□□ 40%",
+                "<b>Tasks for today are ready!</b>\n\n<b>📁 Work &lt;&amp;&gt;</b>\n{indent}📋 <code>Build &lt;app&gt;</code>\n{indent}{indent}🔹 <code>Design `UI`\n&amp; plan</code>\n{indent}{indent}✅ <code>Ship</code>\n\n{indent}🔹 <code>Clean</code>\n\n{indent}✅ <code>Build &lt;app&gt;</code>\n{indent}{indent}🔹 <code>Follow up</code>\n\nProgress today: 2/5 tasks completed\n■■■■□□□□□□ 40%",
                 indent = "\u{a0}".repeat(4)
             )]
         );
@@ -472,8 +515,12 @@ mod tests {
                 item.completed = index < completed;
             }
             let messages = daily_messages(&items);
+            let text = messages.concat();
+            for name in ["Exercise", "Warm up", "Appointment"] {
+                assert!(text.contains(&format!("<code>{name}</code>")));
+            }
             assert!(messages.last().unwrap().ends_with(expected));
-            assert_eq!(messages.concat().matches("Progress today:").count(), 1);
+            assert_eq!(text.matches("Progress today:").count(), 1);
         }
     }
 
@@ -494,15 +541,15 @@ mod tests {
                 completed: false,
             }
         };
-        let messages = summary_messages(
+        let messages = morning_messages(
             &[
                 item(1, Some(1), "First\ntask", Some("First\nstep")),
                 item(2, Some(2), "Second", None),
                 item(3, Some(1), "Third", None),
                 item(-1, None, "Exercise", Some("Warm up")),
             ],
-            "Morning",
-            "Add these?",
+            &[],
+            &[],
         );
         let text = messages.concat();
         let indent = "\u{a0}".repeat(4);
@@ -514,7 +561,6 @@ mod tests {
         assert!(text.contains(&format!(
             "<b>{indent}📋 Exercise</b>\n{indent}{indent}🔹 Warm up"
         )));
-        assert!(text.ends_with("Add these?"));
         assert!(!text.contains("Progress today:"));
     }
 }

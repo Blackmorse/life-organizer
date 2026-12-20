@@ -783,9 +783,9 @@ async fn today_command_resolves_live_owned_daily_work_and_accepted_schedules_wit
         let text = sent[0].1.concat();
         for expected in [
             "📁 Work",
-            "Build &lt;app&gt;",
-            "✅ Design",
-            "🔹 Ship &amp; verify",
+            "📋 <code>Build &lt;app&gt;</code>",
+            "✅ <code>Design</code>",
+            "🔹 <code>Ship &amp; verify</code>",
             "🔁 Scheduled",
             "Accepted exercise",
             "First step",
