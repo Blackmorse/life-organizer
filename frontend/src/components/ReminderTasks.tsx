@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { Box, Button, Checkbox, Chip, IconButton, List, ListItem, Paper, Stack, TextField, Typography } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
-import type { ReminderTask, ReminderTaskInput } from '../types'
+import type { Checklist, ChecklistInput, ReminderTask, ReminderTaskInput } from '../types'
 import { reminderDate, reminderInputDate } from '../reminders'
 import { DetailedDescriptionDisclosure } from './DetailedDescription'
 import { MoveDailyButton, type MoveDaily } from './MoveDailyButton'
+import { ChecklistLibrary, ReminderChecklistControls, ReminderChecklistItems, type CheckReminderItem } from './Checklists'
 
 function localInput(instant: number) {
   const date = new Date(instant)
@@ -41,27 +42,37 @@ function ReminderForm({ task, disabled, onSave, onCancel }: {
   </Stack>
 }
 
-export function ReminderTasks({ tasks, query, disabled, onSave, onDelete, onComplete, onSelectToday }: {
+export function ReminderTasks({ tasks, query, disabled, error, onSave, onDelete, onComplete, onSelectToday, checklists, onSaveChecklist, onDeleteChecklist, onAttachChecklist, onDetachChecklist, onCheck }: {
   tasks: ReminderTask[], query: string, disabled: boolean
+  error: string | null
   onSave: (input: ReminderTaskInput, id?: number) => Promise<boolean>
   onDelete: (id: number) => Promise<boolean>
   onComplete: (id: number, completed: boolean) => Promise<boolean>
   onSelectToday: (id: number) => Promise<boolean>
+  checklists: Checklist[]
+  onSaveChecklist: (input: ChecklistInput, id?: number) => Promise<boolean>
+  onDeleteChecklist: (id: number) => Promise<boolean>
+  onAttachChecklist: (id: number, checklistId: number) => Promise<boolean>
+  onDetachChecklist: (id: number, attachmentId: number) => Promise<boolean>
+  onCheck: CheckReminderItem
 }) {
   const [editing, setEditing] = useState<number | 'new' | null>(null)
   const visible = tasks.filter((item) => `${item.description} ${reminderDate(item)}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).sort((a, b) => a.due_at - b.due_at || a.id - b.id)
   return <Box component="section" aria-label="Reminder tasks" sx={{ mt: 2 }}>
     <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>One-time tasks with a date and optional time. Leave time empty to do the task anytime during that day. The bot gives a heads-up at 08:00 the day before, then offers them at 08:00 on their date, in the saved timezone. Use Add to today for an unfinished reminder due today, even if you skipped the offer.</Typography>
     <Button disabled={disabled || editing !== null} onClick={() => setEditing('new')}>Add reminder task</Button>
+    <ChecklistLibrary checklists={checklists} disabled={disabled} error={error} onSave={onSaveChecklist} onDelete={onDeleteChecklist} />
     {editing === 'new' && <Paper variant="outlined" sx={{ p: 2, mt: 2 }}><ReminderForm disabled={disabled} onSave={onSave} onCancel={() => setEditing(null)} /></Paper>}
     <List>{visible.map((task) => <ListItem key={task.id} disableGutters sx={{ display: 'block' }}>
       {editing === task.id ? <ReminderForm task={task} disabled={disabled} onSave={onSave} onCancel={() => setEditing(null)} /> : <Paper variant="outlined" sx={{ p: 2 }}>
         <Typography sx={{ fontWeight: 600, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', textDecoration: task.completed ? 'line-through' : undefined }}>{task.description}</Typography>
         <Typography variant="body2" color="text.secondary">{reminderDate(task)}</Typography>
         <DetailedDescriptionDisclosure text={task.detailed_description} label={task.description} />
+        <ReminderChecklistItems task={task} disabled={disabled} onCheck={onCheck} />
         {task.completed && <Chip label="Completed" size="small" sx={{ mt: 1 }} />}
         {task.expires_at !== null ? <Chip label="In Tasks of the day" size="small" color="primary" sx={{ mt: 1 }} /> : !task.completed && task.available_today_until !== null && <Button aria-label={`Add to today: ${task.description}`} disabled={disabled} onClick={() => void onSelectToday(task.id)}>Add to today</Button>}
-        <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+        <Stack direction="row" useFlexGap spacing={1} sx={{ mt: 1, flexWrap: 'wrap' }}>
+          <ReminderChecklistControls key={task.checklist?.id ?? 'unattached'} task={task} checklists={checklists} disabled={disabled} error={error} onAttach={onAttachChecklist} onDetach={onDetachChecklist} />
           <Button disabled={disabled || editing !== null} onClick={() => setEditing(task.id)}>Edit reminder</Button>
           <Button disabled={disabled} onClick={() => void onComplete(task.id, !task.completed)}>{task.completed ? 'Reopen reminder' : 'Complete reminder'}</Button>
           <Button color="error" disabled={disabled} onClick={() => void onDelete(task.id)}>Delete reminder</Button>
@@ -72,11 +83,12 @@ export function ReminderTasks({ tasks, query, disabled, onSave, onDelete, onComp
   </Box>
 }
 
-export function ReminderDaily({ task, disabled, onComplete, onDismiss, onMove }: {
+export function ReminderDaily({ task, disabled, onComplete, onDismiss, onMove, onCheck }: {
   onMove: MoveDaily
   task: ReminderTask, disabled: boolean
   onComplete: (id: number, completed: boolean) => Promise<boolean>
   onDismiss: (id: number) => Promise<boolean>
+  onCheck: CheckReminderItem
 }) {
   return <ListItem disableGutters sx={{ alignItems: 'flex-start', gap: 1 }}>
     <Checkbox checked={task.completed} disabled={disabled} slotProps={{ input: { 'aria-label': `Complete daily ${task.description}` } }} onChange={(_, completed) => void onComplete(task.id, completed)} />
@@ -85,6 +97,7 @@ export function ReminderDaily({ task, disabled, onComplete, onDismiss, onMove }:
       <Typography variant="caption" color="text.secondary">{reminderDate(task)}</Typography>
       <DetailedDescriptionDisclosure text={task.detailed_description} label={task.description} />
       <Chip label="Reminder" size="small" variant="outlined" sx={{ alignSelf: 'flex-start', mt: 0.5 }} />
+      <ReminderChecklistItems task={task} disabled={disabled} onCheck={onCheck} />
     </Stack>
     {!task.completed && <MoveDailyButton id={`reminder:${task.id}`} label={task.description} disabled={disabled} onMove={onMove} timezone={task.timezone} reminder />}
     <IconButton aria-label={`Remove from Tasks of the day: ${task.description}`} disabled={disabled} onClick={() => void onDismiss(task.id)}><CloseIcon /></IconButton>

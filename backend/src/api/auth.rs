@@ -11,9 +11,13 @@ use serde_json::json;
 
 use crate::{
     auth::AuthError,
-    dao::{PgCategoryDao, PgDailyDao, PgReminderDao, PgScheduledDao, PgTaskDao, PgUserDao},
+    dao::{
+        PgCategoryDao, PgChecklistDao, PgDailyDao, PgReminderDao, PgScheduledDao, PgTaskDao,
+        PgUserDao,
+    },
     service::{
-        CategoryService, DailyService, ReminderService, ScheduledService, ServiceError, TaskService,
+        CategoryService, ChecklistService, DailyService, ReminderService, ScheduledService,
+        ServiceError, TaskService,
     },
 };
 
@@ -61,6 +65,7 @@ pub async fn authenticate(
             crate::dao::daily_work::PgDailyWorkDao::new(state.pool.clone(), user.id),
         )),
         reminders: ReminderService::new(Arc::new(PgReminderDao::new(state.pool.clone(), user.id))),
+        checklists: ChecklistService::new(PgChecklistDao::new(state.pool.clone(), user.id)),
         scheduled: ScheduledService::new(Arc::new(PgScheduledDao::new(
             state.pool.clone(),
             user.id,

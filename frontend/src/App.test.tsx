@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { AppTheme } from './theme'
-import type { Category, DailyTask, Subtask, Task, ScheduledTask, ScheduledOccurrence, ReminderTask } from './types'
+import type { Category, Checklist, DailyTask, Subtask, Task, ScheduledTask, ScheduledOccurrence, ReminderTask } from './types'
 
 async function plan(user: ReturnType<typeof userEvent.setup>, label: string, action = 'Add for today') {
   if (!screen.queryByRole('menu')) await user.click(await screen.findByRole('button', { name: `Plan task: ${label}` }))
@@ -26,16 +26,44 @@ function mockApi(initialCategories: Category[] = [], initialTasks: Task[] = [], 
   let scheduled: ScheduledTask[] = [...initialScheduled]
   let occurrences: ScheduledOccurrence[] = []
   let reminders: ReminderTask[] = [...initialReminders]
+  let checklists: Checklist[] = []
   const skipped = new Set<number>()
   let nextId = 100
   const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
     expect(new Headers(options?.headers).get('Authorization')).toBe('tma signed-test-init-data')
     const method = options?.method ?? 'GET'
-    const [, , resource, rawId, child] = url.split('/')
+    const [, , resource, rawId, child, attachmentId, , itemIndex] = url.split('/')
     const id = Number(rawId)
     const input = options?.body ? JSON.parse(String(options.body)) : undefined
+    if (resource === 'checklists') {
+      if (method === 'GET') return Response.json(checklists)
+      if (method === 'DELETE') {
+        checklists = checklists.filter((item) => item.id !== id)
+        return new Response(null, { status: 204 })
+      }
+      const checklist = { ...input, id: method === 'POST' ? nextId++ : id }
+      checklists = method === 'POST' ? [...checklists, checklist] : checklists.map((item) => item.id === id ? checklist : item)
+      return Response.json(checklist, { status: method === 'POST' ? 201 : 200 })
+    }
     if (resource === 'reminder-tasks') {
       if (method === 'GET') return Response.json(reminders)
+      if (child === 'checklist') {
+        const task = reminders.find((item) => item.id === id)!
+        if (method === 'DELETE') {
+          task.checklist = null
+          return new Response(null, { status: 204 })
+        }
+        if (attachmentId) {
+          const checklist = task.checklist!
+          const index = Number(itemIndex)
+          const checked = checklist.checked.filter((item) => item !== index)
+          task.checklist = { ...checklist, checked: input.checked ? [...checked, index] : checked }
+        } else {
+          const checklist = checklists.find((item) => item.id === input.checklist_id)!
+          task.checklist = { ...checklist, id: nextId++, checked: [] }
+        }
+        return Response.json(task.checklist)
+      }
       if (method === 'POST' && child === 'daily') {
         const task = { ...reminders.find((item) => item.id === id)!, expires_at: Date.now() + 86_400_000 }
         reminders = reminders.map((item) => item.id === id ? task : item)
@@ -383,6 +411,46 @@ describe('workspace', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await user.click(screen.getByRole('tab', { name: 'Tasks of the day' }))
     expect(screen.getByRole('checkbox', { name: 'Complete daily Ship' })).toBeInTheDocument()
+  })
+
+  it('attaches a reusable checklist and saves reminder item progress across tabs and refresh', async () => {
+    const reminder = { id: 1, description: 'Flight', due_at: Date.now(), timezone: 'UTC', completed: false, expires_at: Date.now() + 3_600_000, available_today_until: null }
+    const fetchMock = mockApi([], [], [reminder])
+    const user = userEvent.setup()
+    renderWorkspace()
+    await screen.findByText('Your workspace is empty')
+    await user.click(screen.getByRole('tab', { name: 'Reminder tasks' }))
+    await user.click(screen.getByRole('button', { name: 'Manage checklists' }))
+    await user.click(screen.getByRole('button', { name: 'New checklist' }))
+    await user.type(screen.getByRole('textbox', { name: 'Checklist name' }), 'Travel')
+    await user.type(screen.getByRole('textbox', { name: 'Items' }), 'Passport{Enter}Keys')
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }))
+    await screen.findByText('Travel · 2 items')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Attach checklist' }))
+    await user.click(screen.getByRole('combobox', { name: 'Checklist' }))
+    await user.click(screen.getByRole('option', { name: 'Travel' }))
+    await user.click(screen.getByRole('button', { name: 'Attach' }))
+    expect(await screen.findByRole('checkbox', { name: 'Passport' })).not.toBeChecked()
+
+    await user.click(screen.getByRole('tab', { name: 'Tasks of the day' }))
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'storage operation failed' }, { status: 500 }))
+    await user.click(screen.getByRole('checkbox', { name: 'Passport' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The API is unavailable')
+    expect(screen.getByRole('checkbox', { name: 'Passport' })).not.toBeChecked()
+    await user.click(screen.getByRole('checkbox', { name: 'Passport' }))
+    await screen.findByText('Travel · 1/2 checked')
+    expect(screen.getByRole('checkbox', { name: 'Complete daily Flight' })).not.toBeChecked()
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/daily-tasks/finalize')).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await user.click(await screen.findByRole('tab', { name: 'Reminder tasks' }))
+    expect(await screen.findByRole('checkbox', { name: 'Passport' })).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Detach checklist' }))
+    await user.click(screen.getByRole('button', { name: 'Detach' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Checklist for Flight' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Attach checklist' })).toBeInTheDocument()
   })
 
   it('creates exact-time reminders without urgency and retains failed edit drafts', async () => {

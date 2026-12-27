@@ -180,6 +180,7 @@ standalone browser.
 | `src/components/DailyPickButton.tsx`, `src/planning.ts` | Unified ordinary planning menu/date dialog and shared calendar-date helper. |
 | `src/components/ScheduledTasks.tsx`, `ScheduledDaily.tsx` | Recurring-template forms/list and independent daily-occurrence progress. |
 | `src/components/ReminderTasks.tsx`, `src/reminders.ts` | One-time reminder forms/list, daily rows, saved-zone date formatting and expiry normalization. |
+| `src/components/Checklists.tsx` | Checklist library, attaching/detaching a list, and reminder checkboxes. |
 | `src/telegram.ts` | Optional, isolated Telegram SDK bridge. |
 | `src/theme.tsx` | Material UI palette, typography, defaults, CssBaseline, and live Telegram/OS theme support. |
 | `src/App.test.tsx`, `src/test/` | Component-level behavior tests and shared setup. |
@@ -276,6 +277,12 @@ remain `/categories` and `/tasks`, including `/{id}` for read/update/delete.
   send reminder progress to ordinary/scheduled routes. Daily filtering normalizes
   expired selection to null. Failed writes retain form/progress; failed Telegram
   delivery preserves saved completion and gives manual resend guidance.
+- **Manage checklists** in Reminder tasks creates, edits, and deletes reusable
+  lists via `/checklists`. **Attach checklist** on a saved reminder creates an
+  independent snapshot via `/reminder-tasks/{id}/checklist`. Checkboxes in both
+  reminder views save one item at a time against the attachment ID and index.
+  Detaching removes the snapshot and its progress; editing the library does not
+  change already attached snapshots.
 - `/scheduled-tasks` GET/POST and `/scheduled-tasks/{id}` PUT/DELETE manage
   templates. `POST /scheduled-tasks/{template_id}/daily` without a body generates/selects
   today's unfinished occurrence and returns the current daily occurrence list.

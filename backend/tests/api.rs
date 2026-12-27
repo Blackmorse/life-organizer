@@ -76,6 +76,134 @@ async fn request_as(
 }
 
 #[tokio::test]
+async fn reminder_checklists_are_owned_reusable_snapshots_with_independent_progress() {
+    let db = TestDb::new().await;
+    let app = db.app();
+    let other_user = support::TELEGRAM_ID + 1;
+    let create_reminder =
+        json!({"description": "Trip", "due_at": 1_900_000_000_000i64, "timezone": "UTC"});
+    let (_, first) = request(
+        &app,
+        "POST",
+        "/reminder-tasks",
+        Some(create_reminder.clone()),
+    )
+    .await;
+    let (_, second) = request(&app, "POST", "/reminder-tasks", Some(create_reminder)).await;
+    assert_eq!(first["checklist"], Value::Null);
+
+    let (status, _) = request(
+        &app,
+        "POST",
+        "/checklists",
+        Some(json!({"name": "Travel", "items": [" "]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, template) = request(
+        &app,
+        "POST",
+        "/checklists",
+        Some(json!({"name": "Travel", "items": ["Passport", "Keys"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let template_path = format!("/checklists/{}", template["id"]);
+    let attach = json!({"checklist_id": template["id"]});
+    let first_path = format!("/reminder-tasks/{}", first["id"]);
+    let first_attach = format!("{first_path}/checklist");
+    let second_attach = format!("/reminder-tasks/{}/checklist", second["id"]);
+    assert_eq!(
+        request_as(&app, other_user, "GET", "/checklists", None)
+            .await
+            .1,
+        json!([])
+    );
+    assert_eq!(
+        request_as(&app, other_user, "PUT", &first_attach, Some(attach.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    let (status, attached) = request(&app, "PUT", &first_attach, Some(attach.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    let attachment_path = format!("{first_attach}/{}", attached["id"]);
+    let check_path = format!("{attachment_path}/items/0");
+    let check_second = format!("{attachment_path}/items/1");
+    assert_eq!(
+        request_as(
+            &app,
+            other_user,
+            "PUT",
+            &check_path,
+            Some(json!({"checked": true}))
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let (one, two) = tokio::join!(
+        request(&app, "PUT", &check_path, Some(json!({"checked": true}))),
+        request(&app, "PUT", &check_second, Some(json!({"checked": true}))),
+    );
+    assert_eq!(one.0, StatusCode::OK);
+    assert_eq!(two.0, StatusCode::OK);
+    let (_, retried) = request(&app, "PUT", &first_attach, Some(attach.clone())).await;
+    assert_eq!(retried["id"], attached["id"]);
+    let mut checked = retried["checked"].as_array().unwrap().clone();
+    checked.sort_by_key(|index| index.as_i64());
+    assert_eq!(checked, [json!(0), json!(1)]);
+    assert_eq!(
+        request(&app, "PUT", &check_second, Some(json!({"checked": false})))
+            .await
+            .1["checked"],
+        json!([0])
+    );
+
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            &template_path,
+            Some(json!({"name": "Updated", "items": ["Wallet"]}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (_, second_copy) = request(&app, "PUT", &second_attach, Some(attach)).await;
+    assert_eq!(second_copy["items"], json!(["Wallet"]));
+    assert_eq!(second_copy["checked"], json!([]));
+    assert_eq!(
+        request(&app, "DELETE", &template_path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, reminders) = request(&app, "GET", "/reminder-tasks", None).await;
+    assert_eq!(
+        reminders[0]["checklist"]["items"],
+        json!(["Passport", "Keys"])
+    );
+    assert_eq!(reminders[0]["checklist"]["checked"], json!([0]));
+    assert_eq!(reminders[0]["completed"], false);
+    assert_eq!(reminders[1]["checklist"], second_copy);
+    assert_eq!(
+        request(&app, "DELETE", &attachment_path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&app, "PUT", &check_path, Some(json!({"checked": true})))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&app, "DELETE", &first_path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
 async fn daily_moves_are_authenticated_owned_atomic_and_validate_dates() {
     use backend::dao::{DailyDao, PgDailyDao};
     let db = TestDb::new().await;

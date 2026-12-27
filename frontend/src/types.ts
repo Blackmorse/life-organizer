@@ -66,4 +66,18 @@ export interface ReminderTask extends ReminderTaskInput {
   completed: boolean
   expires_at: number | null
   available_today_until: number | null
+  checklist?: ReminderChecklist | null
+}
+
+export interface ChecklistInput {
+  name: string
+  items: string[]
+}
+
+export interface Checklist extends ChecklistInput {
+  id: number
+}
+
+export interface ReminderChecklist extends Checklist {
+  checked: number[]
 }

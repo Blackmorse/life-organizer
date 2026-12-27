@@ -1,5 +1,6 @@
 mod auth;
 mod category;
+mod checklist;
 mod daily;
 mod error;
 mod reminder;
@@ -14,8 +15,8 @@ use crate::{
     auth::TelegramAuth,
     domain::User,
     service::{
-        CategoryService, DailyService, MessageSender, ReminderService, ScheduledService,
-        TaskService,
+        CategoryService, ChecklistService, DailyService, MessageSender, ReminderService,
+        ScheduledService, TaskService,
     },
 };
 
@@ -31,6 +32,7 @@ pub struct AppState {
 pub(super) struct Workspace {
     pub daily_work: crate::service::DailyWorkService,
     pub reminders: ReminderService,
+    pub checklists: ChecklistService,
     pub scheduled: ScheduledService,
     pub daily: DailyService,
     pub tomorrow: DailyService,
@@ -52,6 +54,23 @@ pub fn router(state: AppState) -> Router {
                 .delete(category::delete),
         )
         .route("/tasks", get(task::list).post(task::create))
+        .route("/checklists", get(checklist::list).post(checklist::create))
+        .route(
+            "/checklists/{id}",
+            axum::routing::put(checklist::update).delete(checklist::delete),
+        )
+        .route(
+            "/reminder-tasks/{id}/checklist",
+            axum::routing::put(checklist::attach),
+        )
+        .route(
+            "/reminder-tasks/{id}/checklist/{attachment_id}",
+            axum::routing::delete(checklist::detach),
+        )
+        .route(
+            "/reminder-tasks/{id}/checklist/{attachment_id}/items/{index}",
+            axum::routing::put(checklist::check),
+        )
         .route(
             "/reminder-tasks",
             get(reminder::list).post(reminder::create),

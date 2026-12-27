@@ -5,17 +5,19 @@ import SendOutlinedIcon from '@mui/icons-material/SendOutlined'
 import type { Category, DailyTask, Subtask, Task, ScheduledOccurrence, ReminderTask } from '../types'
 import { ScheduledDaily } from './ScheduledDaily'
 import { ReminderDaily } from './ReminderTasks'
+import type { CheckReminderItem } from './Checklists'
 import { reminderDate } from '../reminders'
 import { DetailedDescriptionDisclosure } from './DetailedDescription'
 import { MoveDailyButton, type MoveDaily } from './MoveDailyButton'
 
 export { DailyPickButton } from './DailyPickButton'
 
-export function DailyTasks({ picks, tasks, categories, query, disabled, onFinalize, onRemove, onMove, onSetCompleted, onReplaceSubtasks, scheduled, onCompleteScheduled, onSubtasksScheduled, onDismissScheduled, reminders, onCompleteReminder, onDismissReminder }: {
+export function DailyTasks({ picks, tasks, categories, query, disabled, onFinalize, onRemove, onMove, onSetCompleted, onReplaceSubtasks, scheduled, onCompleteScheduled, onSubtasksScheduled, onDismissScheduled, reminders, onCompleteReminder, onDismissReminder, onCheckReminderItem }: {
   onMove: MoveDaily
   reminders: ReminderTask[]
   onCompleteReminder: (id: number, completed: boolean) => Promise<boolean>
   onDismissReminder: (id: number) => Promise<boolean>
+  onCheckReminderItem: CheckReminderItem
   scheduled: ScheduledOccurrence[]
   onCompleteScheduled: (id: number, completed: boolean) => Promise<boolean>
   onSubtasksScheduled: (id: number, steps: Subtask[]) => Promise<boolean>
@@ -74,7 +76,7 @@ export function DailyTasks({ picks, tasks, categories, query, disabled, onFinali
     </Stack>
     {sent?.picks === picks && sent.tasks === tasks && sent.scheduled === scheduled && sent.reminders === reminders && <Alert severity="success" role="status">Today's tasks sent to your Telegram bot chat.</Alert>}
     <List>
-      {visibleReminders.map((task) => <ReminderDaily key={`reminder-${task.id}`} task={task} disabled={disabled} onComplete={onCompleteReminder} onDismiss={onDismissReminder} onMove={onMove} />)}
+      {visibleReminders.map((task) => <ReminderDaily key={`reminder-${task.id}`} task={task} disabled={disabled} onComplete={onCompleteReminder} onDismiss={onDismissReminder} onMove={onMove} onCheck={onCheckReminderItem} />)}
       {visibleScheduled.map((item) => <ScheduledDaily key={`scheduled-${item.id}`} item={item} disabled={disabled} onComplete={onCompleteScheduled} onSubtasks={onSubtasksScheduled} onDismiss={onDismissScheduled} />)}
       {[...groups.entries()].map(([taskId, group]) => {
         const { task, category } = group[0]

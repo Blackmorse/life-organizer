@@ -69,6 +69,7 @@ plans. PostgreSQL is the chosen relational database for persistent storage.
 | `src/planning.rs` | IANA timezone validation and local-calendar reset/offer rules, including DST wall-time resolution. |
 | `src/dao/scheduled.rs`, `src/service/scheduled.rs`, `src/api/scheduled.rs` | Recurring templates, daily snapshots, validation, ownership, and scheduled-task routes. |
 | `src/dao/reminder.rs`, `src/service/reminder.rs`, `src/api/reminder.rs` | One-time reminders, required date/optional time validation, owned CRUD, completion, and daily removal. |
+| `src/{dao,service,api}/checklist.rs` | Owned checklist library and independent reminder attachments. |
 | `src/reminder_alerts.rs`, `src/dao/reminder_alert.rs` | Independent reminder-alert delivery, durable schedule identities, live filtering, and retry leases. |
 | `src/service/notification.rs` | Transport-independent message sender boundary and daily summary formatting. |
 | `src/api/auth.rs` | Authentication middleware, user registration, and per-user service wiring. |
@@ -163,6 +164,11 @@ an owner. Authenticated responses use `Cache-Control: no-store`.
 | PUT | `/reminder-tasks/{id}/completion` | Set completion and return reminder (`200`). |
 | DELETE | `/reminder-tasks/{id}/daily` | Remove active daily selection, preserving reminder/progress (`204`). |
 | POST | `/reminder-tasks/{id}/daily` | Add today's unfinished reminder; return reminder (`200`). |
+| GET/POST | `/checklists` | List owned checklists (`200`) or create one (`201`). |
+| PUT/DELETE | `/checklists/{id}` | Update a checklist (`200`) or delete it from the library (`204`). |
+| PUT | `/reminder-tasks/{id}/checklist` | Attach a checklist to a reminder (`200`). |
+| DELETE | `/reminder-tasks/{id}/checklist/{attachment_id}` | Detach the matching checklist snapshot (`204`). |
+| PUT | `/reminder-tasks/{id}/checklist/{attachment_id}/items/{index}` | Check or uncheck one snapshot item (`200`). |
 | GET | `/scheduled-tasks` | List owned recurring templates (`200`). |
 | POST | `/scheduled-tasks` | Create a category-free recurring template (`201`). |
 | PUT | `/scheduled-tasks/{id}` | Replace template details/schedule (`200`). |
@@ -194,6 +200,19 @@ an owner. Authenticated responses use `Cache-Control: no-store`.
 | PUT | `/tasks/{id}/completion` | Complete/archive or restore task; return updated task (`200`). |
 
 Category POST/PUT JSON: `{"description":"Work"}`.
+
+Migration `0021_reminder_checklists.sql` adds `checklists` (the user-owned
+library) and `reminder_checklists` (one snapshot per reminder). Library writes
+take `{"name":"Travel","items":["Passport","Keys"]}` with a nonblank name and at
+least one nonblank single-line item. Attach takes `{"checklist_id":1}` and
+copies the name and ordered items. Repeating the same attach preserves progress;
+detach before attaching a different list. Checking takes `{"checked":true}` at
+a zero-based item index. Attach/check return `{id,name,items,checked}`, where
+`id` identifies the attachment and `checked` contains checked indices. Reminder
+responses include the snapshot as `checklist` or `null`. Library changes and
+deletion preserve existing snapshots; deleting the reminder deletes its copy.
+Stale attachment IDs and inaccessible targets return `404`. Checking items
+does not change reminder completion or send Telegram messages.
 
 Task, scheduled-template, and reminder POST/PUT bodies accept optional
 `"detailed_description":"Multiline notes"`; an empty string clears notes.
