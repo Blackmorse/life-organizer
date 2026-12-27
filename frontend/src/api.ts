@@ -1,4 +1,4 @@
-import type { Category, DailyTask, Subtask, Task, TaskInput, ScheduledTask, ScheduledTaskInput, ScheduledOccurrence, ReminderTask, ReminderTaskInput } from './types'
+import type { Category, Checklist, ChecklistInput, DailyTask, Subtask, Task, TaskInput, ScheduledTask, ScheduledTaskInput, ScheduledOccurrence, ReminderChecklist, ReminderTask, ReminderTaskInput } from './types'
 import { getTelegramInitData } from './telegram'
 
 export class AuthorizationError extends Error {}
@@ -44,6 +44,12 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
 export const api = {
   moveDailyTask: (id: string, date: string) => request<{ date: string, timezone: string }>('/daily-tasks/move', 'POST', { id, date, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   listReminders: (signal?: AbortSignal) => request<ReminderTask[]>('/reminder-tasks', 'GET', undefined, signal),
+  listChecklists: (signal?: AbortSignal) => request<Checklist[]>('/checklists', 'GET', undefined, signal),
+  saveChecklist: (input: ChecklistInput, id?: number) => request<Checklist>(id === undefined ? '/checklists' : `/checklists/${id}`, id === undefined ? 'POST' : 'PUT', input),
+  deleteChecklist: (id: number) => request<void>(`/checklists/${id}`, 'DELETE'),
+  attachChecklist: (id: number, checklistId: number) => request<ReminderChecklist>(`/reminder-tasks/${id}/checklist`, 'PUT', { checklist_id: checklistId }),
+  detachChecklist: (id: number, attachmentId: number) => request<void>(`/reminder-tasks/${id}/checklist/${attachmentId}`, 'DELETE'),
+  checkReminderItem: (id: number, attachmentId: number, index: number, checked: boolean) => request<ReminderChecklist>(`/reminder-tasks/${id}/checklist/${attachmentId}/items/${index}`, 'PUT', { checked }),
   saveReminder: (input: ReminderTaskInput, id?: number) => request<ReminderTask>(id === undefined ? '/reminder-tasks' : `/reminder-tasks/${id}`, id === undefined ? 'POST' : 'PUT', input),
   deleteReminder: (id: number) => request<void>(`/reminder-tasks/${id}`, 'DELETE'),
   completeReminder: (id: number, completed: boolean) => request<ReminderTask>(`/reminder-tasks/${id}/completion`, 'PUT', { completed }),

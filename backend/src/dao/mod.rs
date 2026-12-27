@@ -1,6 +1,8 @@
 mod backlog;
 mod category;
+mod checklist;
 pub use backlog::{BacklogDao, PgBacklogDao};
+pub use checklist::PgChecklistDao;
 mod daily;
 mod daily_move;
 pub mod daily_work;

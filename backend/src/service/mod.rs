@@ -1,6 +1,8 @@
 mod backlog;
 mod category;
+mod checklist;
 pub use backlog::BacklogService;
+pub use checklist::ChecklistService;
 mod daily;
 mod daily_work;
 pub use daily_work::DailyWorkService;

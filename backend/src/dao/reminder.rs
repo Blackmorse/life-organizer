@@ -1,7 +1,7 @@
 use super::DaoError;
-use crate::domain::{ReminderTask, ReminderTaskInput};
+use crate::domain::{ReminderChecklist, ReminderTask, ReminderTaskInput};
 use async_trait::async_trait;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, types::Json};
 
 #[async_trait]
 pub trait ReminderDao: Send + Sync {
@@ -39,6 +39,7 @@ struct ReminderRow {
     completed: bool,
     expires_at: Option<i64>,
     available_today_until: Option<i64>,
+    checklist: Option<Json<ReminderChecklist>>,
 }
 impl From<ReminderRow> for ReminderTask {
     fn from(r: ReminderRow) -> Self {
@@ -54,12 +55,14 @@ impl From<ReminderRow> for ReminderTask {
             completed: r.completed,
             expires_at: r.expires_at,
             available_today_until: r.available_today_until,
+            checklist: r.checklist.map(|Json(checklist)| checklist),
         }
     }
 }
 const COLUMNS: &str = "id, description, detailed_description, (extract(epoch FROM due_at)*1000)::bigint AS due_at, all_day, timezone, completed, CASE WHEN selected_until > statement_timestamp() THEN (extract(epoch FROM selected_until)*1000)::bigint END AS expires_at,
     CASE WHEN NOT completed AND (due_at AT TIME ZONE timezone)::date = (statement_timestamp() AT TIME ZONE timezone)::date
-        THEN (extract(epoch FROM (((due_at AT TIME ZONE timezone)::date + 1 + time '00:00') AT TIME ZONE timezone))*1000)::bigint END AS available_today_until";
+        THEN (extract(epoch FROM (((due_at AT TIME ZONE timezone)::date + 1 + time '00:00') AT TIME ZONE timezone))*1000)::bigint END AS available_today_until,
+    (SELECT to_jsonb(c) FROM reminder_checklists c WHERE c.reminder_id=reminder_tasks.id) AS checklist";
 
 #[async_trait]
 impl ReminderDao for PgReminderDao {

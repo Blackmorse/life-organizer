@@ -49,6 +49,10 @@ There are three logical app components but initially only two subprojects:
 - **Reminder tasks:** Category-free one-time work with a required date, optional time, and saved
   IANA timezone, without urgency. Morning messages give a day-before heads-up and
   offer same-day inclusion in Tasks of the day.
+- **Checklists:** Reusable, named lists of things to bring or do. A reminder can
+  attach one checklist; each attachment saves its own copy of the items and
+  checkbox progress. Items can be checked in Reminder tasks or Tasks of the day
+  without completing the reminder.
 
 ## Current repository stage
 

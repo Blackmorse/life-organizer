@@ -30,6 +30,30 @@ pub struct ReminderTask {
     pub expires_at: Option<i64>,
     /// End of today's manual-selection window, or None when not eligible.
     pub available_today_until: Option<i64>,
+    pub checklist: Option<ReminderChecklist>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChecklistInput {
+    pub name: String,
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checklist {
+    pub id: i64,
+    #[serde(flatten)]
+    pub details: ChecklistInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReminderChecklist {
+    pub id: i64,
+    pub name: String,
+    pub items: Vec<String>,
+    /// Zero-based indices of checked items in the attached snapshot.
+    pub checked: Vec<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -369,17 +369,20 @@ async fn final_slot_can_retry_before_midnight_but_never_after_it() {
 #[tokio::test]
 async fn migration_preserves_existing_reminder_progress_and_selection() {
     let db = TestDb::new_at_version(19).await;
-    let svc = service(&db, db.user.id);
     for all_day in [false, true] {
-        let reminder = svc
-            .save(
-                None,
-                input(chrono_tz::Europe::Berlin, "2030-01-15", 15, all_day),
-            )
-            .await
-            .unwrap();
-        sqlx::query("UPDATE reminder_tasks SET completed=TRUE,selected_until='2030-01-16T01:00:00Z' WHERE id=$1")
-            .bind(reminder.id).execute(&db.pool).await.unwrap();
+        let fixture = input(chrono_tz::Europe::Berlin, "2030-01-15", 15, all_day);
+        sqlx::query(
+            "INSERT INTO reminder_tasks(user_id, description, due_at, timezone, all_day, completed, selected_until)
+             VALUES ($1, $2, to_timestamp($3::double precision/1000), $4, $5, TRUE, '2030-01-16T01:00:00Z')",
+        )
+        .bind(db.user.id)
+        .bind(fixture.description)
+        .bind(fixture.due_at)
+        .bind(fixture.timezone)
+        .bind(all_day)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     }
     let snapshot = || async {
         sqlx::query_scalar::<_, serde_json::Value>(

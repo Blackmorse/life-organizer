@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, AuthorizationError } from '../api'
 import { normalizeReminders } from '../reminders'
-import type { Category, DailyTask, Subtask, Task, TaskInput, ScheduledTask, ScheduledTaskInput, ScheduledOccurrence, ReminderTask, ReminderTaskInput } from '../types'
+import type { Category, Checklist, ChecklistInput, DailyTask, Subtask, Task, TaskInput, ScheduledTask, ScheduledTaskInput, ScheduledOccurrence, ReminderChecklist, ReminderTask, ReminderTaskInput } from '../types'
 
 export function useWorkspace() {
   const [categories, setCategories] = useState<Category[]>([])
@@ -11,6 +11,7 @@ export function useWorkspace() {
   const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>([])
   const [scheduledDaily, setScheduledDaily] = useState<ScheduledOccurrence[]>([])
   const [reminders, setReminders] = useState<ReminderTask[]>([])
+  const [checklists, setChecklists] = useState<Checklist[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -21,8 +22,8 @@ export function useWorkspace() {
 
   useEffect(() => {
     const controller = new AbortController()
-    Promise.all([api.listCategories(controller.signal), api.listTasks(controller.signal), api.listDailyTasks(controller.signal), api.listScheduledTasks(controller.signal), api.listScheduledDaily(controller.signal), api.listReminders(controller.signal), api.listTomorrowTasks(controller.signal)])
-      .then(([nextCategories, nextTasks, nextDailyTasks, nextScheduled, nextScheduledDaily, nextReminders, nextTomorrow]) => {
+    Promise.all([api.listCategories(controller.signal), api.listTasks(controller.signal), api.listDailyTasks(controller.signal), api.listScheduledTasks(controller.signal), api.listScheduledDaily(controller.signal), api.listReminders(controller.signal), api.listTomorrowTasks(controller.signal), api.listChecklists(controller.signal)])
+      .then(([nextCategories, nextTasks, nextDailyTasks, nextScheduled, nextScheduledDaily, nextReminders, nextTomorrow, nextChecklists]) => {
         if (controller.signal.aborted) return
         setCategories(nextCategories)
         setTasks(nextTasks)
@@ -31,6 +32,7 @@ export function useWorkspace() {
         setScheduledTasks(normalizeScheduledTasks(nextScheduled))
         setScheduledDaily(nextScheduledDaily.filter((item) => item.expires_at > Date.now()))
         setReminders(normalizeReminders(nextReminders))
+        setChecklists(nextChecklists)
         setAuthorizationRequired(false)
       })
       .catch((cause: unknown) => {
@@ -154,8 +156,30 @@ export function useWorkspace() {
     }
   }
 
+  function updateReminderChecklist(id: number, checklist: ReminderChecklist | null) {
+    setReminders((items) => items.map((item) => item.id === id ? { ...item, checklist } : item))
+  }
+
   return {
-    categories, tasks, dailyTasks, tomorrowTasks, scheduledTasks, scheduledDaily, reminders, loading, saving, error, authorizationRequired,
+    categories, tasks, dailyTasks, tomorrowTasks, scheduledTasks, scheduledDaily, reminders, checklists, loading, saving, error, authorizationRequired,
+    saveChecklist: (input: ChecklistInput, id?: number) => mutate(async () => {
+      const checklist = await api.saveChecklist(input, id)
+      setChecklists((items) => id === undefined ? [...items, checklist] : items.map((item) => item.id === id ? checklist : item))
+    }),
+    deleteChecklist: (id: number) => mutate(async () => {
+      await api.deleteChecklist(id)
+      setChecklists((items) => items.filter((item) => item.id !== id))
+    }),
+    attachChecklist: (id: number, checklistId: number) => mutate(async () => {
+      updateReminderChecklist(id, await api.attachChecklist(id, checklistId))
+    }),
+    detachChecklist: (id: number, attachmentId: number) => mutate(async () => {
+      await api.detachChecklist(id, attachmentId)
+      updateReminderChecklist(id, null)
+    }),
+    checkReminderItem: (id: number, attachmentId: number, index: number, checked: boolean) => mutate(async () => {
+      updateReminderChecklist(id, await api.checkReminderItem(id, attachmentId, index, checked))
+    }),
     moveDailyTask: (id: string, date: string) => mutate(async () => {
       const destination = await api.moveDailyTask(id, date)
       const [kind, taskId, stepId] = id.split(':')
