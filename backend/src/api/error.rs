@@ -21,8 +21,11 @@ impl IntoResponse for ServiceError {
             Self::Notification(_) => StatusCode::BAD_GATEWAY,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::InvalidInput(_) => StatusCode::BAD_REQUEST,
-            Self::Conflict | Self::TaskArchived => StatusCode::CONFLICT,
-            Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Conflict | Self::TaskArchived | Self::InformationFolderNotEmpty => {
+                StatusCode::CONFLICT
+            }
+            Self::Storage(_) | Self::InformationStorage => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::InformationUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
         let error = if let Self::Storage(source) = &self {
             eprintln!("storage error: {source:?}");

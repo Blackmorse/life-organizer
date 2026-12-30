@@ -10,16 +10,27 @@ import { DailyTasks } from './components/DailyTasks'
 import { DailyContext } from './components/DailyContext'
 import { ScheduledTasks } from './components/ScheduledTasks'
 import { ReminderTasks } from './components/ReminderTasks'
+import { ImportantInfo } from './components/ImportantInfo'
 import { useWorkspace } from './hooks/useWorkspace'
 import { initializeTelegram } from './telegram'
+
+const tabTitles = {
+  active: 'Your workspace',
+  archive: 'Archive',
+  daily: 'Tasks of the day',
+  scheduled: 'Scheduled tasks',
+  reminders: 'Reminder tasks',
+  information: 'Important info',
+}
 
 export default function App() {
   useEffect(initializeTelegram, [])
   const workspace = useWorkspace()
   const [query, setQuery] = useState('')
   const [creatingCategory, setCreatingCategory] = useState(false)
-  const [tab, setTab] = useState<'active' | 'archive' | 'daily' | 'scheduled' | 'reminders'>('active')
+  const [tab, setTab] = useState<keyof typeof tabTitles>('active')
   const archived = tab === 'archive'
+  const information = tab === 'information'
   const visibleTasks = workspace.tasks.filter((task) => task.completed === archived)
   const disabled = workspace.loading || workspace.saving
 
@@ -46,15 +57,15 @@ export default function App() {
           <Avatar variant="rounded" sx={{ bgcolor: 'primary.main', color: 'primary.contrastText', fontWeight: 600 }} aria-hidden="true">s.</Avatar>
           <Typography sx={{ fontWeight: 600 }}>scheduler<Box component="span" sx={{ display: { xs: 'none', sm: 'inline' }, color: 'text.secondary', fontSize: '0.8rem', fontWeight: 400 }}> / personal workspace</Box></Typography>
         </Stack>
-        <Button startIcon={<RefreshIcon />} disabled={disabled} onClick={workspace.refresh}>Refresh</Button>
+        {!information && <Button startIcon={<RefreshIcon />} disabled={disabled} onClick={workspace.refresh}>Refresh</Button>}
       </Stack>
       <Divider />
       <Box component="main">
         <Stack direction="row" spacing={2} sx={{ mt: 3, mb: 1, justifyContent: 'space-between', alignItems: 'center' }}>
-          <Typography variant="h1">{tab === 'reminders' ? 'Reminder tasks' : tab === 'scheduled' ? 'Scheduled tasks' : tab === 'daily' ? 'Tasks of the day' : archived ? 'Archive' : 'Your workspace'}</Typography>
+          <Typography variant="h1">{tabTitles[tab]}</Typography>
           {tab === 'active' && <Button variant="outlined" startIcon={<AddIcon />} disabled={disabled || creatingCategory} onClick={() => setCreatingCategory(true)}>Category</Button>}
         </Stack>
-        <Tabs aria-label="Task views" value={tab} variant="scrollable" scrollButtons="auto" onChange={(_, value: 'active' | 'archive' | 'daily' | 'scheduled' | 'reminders') => {
+        <Tabs aria-label="Workspace views" value={tab} variant="scrollable" scrollButtons="auto" onChange={(_, value: keyof typeof tabTitles) => {
           setTab(value)
           setQuery('')
         }} sx={{ mb: 2 }}>
@@ -63,20 +74,21 @@ export default function App() {
           <Tab value="scheduled" label="Scheduled tasks" id="scheduled-tab" aria-controls="scheduled-panel" />
           <Tab value="reminders" label="Reminder tasks" id="reminders-tab" aria-controls="reminders-panel" />
           <Tab value="archive" label="Archive" id="archive-tab" aria-controls="archive-panel" />
+          <Tab value="information" label="Important info" id="information-tab" aria-controls="information-panel" />
         </Tabs>
         {archived && <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Completed tasks are read-only. Restore a task to edit it or move it back to your active workspace.</Typography>}
-        <Typography component="div" variant="body2" color="text.secondary" role="status" aria-live="polite" sx={{ mb: 2 }}>
+        {!information && <Typography component="div" variant="body2" color="text.secondary" role="status" aria-live="polite" sx={{ mb: 2 }}>
           {workspace.loading ? 'Loading workspace…' : workspace.saving ? 'Saving changes…' : tab === 'reminders' ? `${workspace.reminders.length} reminder tasks` : tab === 'scheduled' ? `${workspace.scheduledTasks.length} scheduled tasks` : tab === 'daily' ? 'Today’s task and subtask picks' : `${archived ? 'Archived' : 'Active'} · ${visibleTasks.length} ${visibleTasks.length === 1 ? 'task' : 'tasks'}`}
-        </Typography>
-        {disabled && <LinearProgress aria-label={workspace.loading ? 'Loading workspace' : 'Saving changes'} sx={{ mb: 2 }} />}
+        </Typography>}
+        {!information && disabled && <LinearProgress aria-label={workspace.loading ? 'Loading workspace' : 'Saving changes'} sx={{ mb: 2 }} />}
 
-        {workspace.error && <Alert severity="error" sx={{ mb: 2 }}>
+        {!information && workspace.error && <Alert severity="error" sx={{ mb: 2 }}>
           <AlertTitle>Could not complete request</AlertTitle>
           {workspace.error}
           <Box><Button color="inherit" disabled={disabled} onClick={workspace.refresh}>Retry loading data</Button></Box>
         </Alert>}
 
-        <TextField type="search" label="Search categories and tasks" value={query} onChange={(event) => setQuery(event.target.value)} sx={{ mt: 1 }}
+        <TextField type="search" label={information ? 'Search categories and entry titles' : 'Search categories and tasks'} value={query} onChange={(event) => setQuery(event.target.value)} sx={{ mt: 1 }}
           slotProps={{ input: {
             startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment>,
             endAdornment: query ? <InputAdornment position="end"><IconButton aria-label="Clear search" size="small" onClick={() => setQuery('')}><CloseIcon /></IconButton></InputAdornment> : undefined,
@@ -94,8 +106,8 @@ export default function App() {
           }} />
         </Paper>}
 
-        <Box role="tabpanel" id={`${tab}-panel`} aria-labelledby={`${tab}-tab`} aria-busy={disabled}>
-          {tab === 'reminders' ? <ReminderTasks tasks={workspace.reminders} query={query} disabled={disabled} error={workspace.error} onSave={workspace.saveReminder} onDelete={workspace.deleteReminder} onComplete={workspace.completeReminder} onSelectToday={workspace.selectReminderToday}
+        <Box role="tabpanel" id={`${tab}-panel`} aria-labelledby={`${tab}-tab`} aria-busy={!information && disabled}>
+          {information ? (workspace.loading ? <LinearProgress aria-label="Loading workspace" /> : <ImportantInfo query={query} onAuthorizationError={workspace.requireAuthorization} />) : tab === 'reminders' ? <ReminderTasks tasks={workspace.reminders} query={query} disabled={disabled} error={workspace.error} onSave={workspace.saveReminder} onDelete={workspace.deleteReminder} onComplete={workspace.completeReminder} onSelectToday={workspace.selectReminderToday}
             checklists={workspace.checklists} onSaveChecklist={workspace.saveChecklist} onDeleteChecklist={workspace.deleteChecklist} onAttachChecklist={workspace.attachChecklist} onDetachChecklist={workspace.detachChecklist} onCheck={workspace.checkReminderItem}
           /> : tab === 'scheduled' ? <ScheduledTasks tasks={workspace.scheduledTasks} daily={workspace.scheduledDaily} query={query} disabled={disabled} onSave={workspace.saveScheduledTask} onDelete={workspace.deleteScheduledTask} onSelectToday={workspace.selectScheduledToday} /> : tab === 'daily' ? <DailyTasks picks={workspace.dailyTasks} tasks={workspace.tasks} categories={workspace.categories} query={query} disabled={disabled}
             reminders={workspace.reminders} onCompleteReminder={workspace.completeReminder} onDismissReminder={workspace.dismissReminder} onMove={workspace.moveDailyTask} onCheckReminderItem={workspace.checkReminderItem}

@@ -43,7 +43,7 @@ plans. PostgreSQL is the chosen relational database for persistent storage.
 - Daily-list finalization sends a summary to the verified user's private Telegram
   chat through the existing bot token, using reqwest with rustls. A background
   worker sends 08:00 rollover offers and polls Telegram messages and callback
-  queries for private-chat commands and Yes/No responses. Subcategories and implementation plans
+  queries for private-chat commands and Yes/No responses. Task subcategories and implementation plans
   are not implemented yet.
 
 ### Module layout
@@ -70,6 +70,7 @@ plans. PostgreSQL is the chosen relational database for persistent storage.
 | `src/dao/scheduled.rs`, `src/service/scheduled.rs`, `src/api/scheduled.rs` | Recurring templates, daily snapshots, validation, ownership, and scheduled-task routes. |
 | `src/dao/reminder.rs`, `src/service/reminder.rs`, `src/api/reminder.rs` | One-time reminders, required date/optional time validation, owned CRUD, completion, and daily removal. |
 | `src/{dao,service,api}/checklist.rs` | Owned checklist library and independent reminder attachments. |
+| `src/{dao,service,api}/information.rs` | Owned Important info folders, entry metadata, and encrypted values. |
 | `src/reminder_alerts.rs`, `src/dao/reminder_alert.rs` | Independent reminder-alert delivery, durable schedule identities, live filtering, and retry leases. |
 | `src/service/notification.rs` | Transport-independent message sender boundary and daily summary formatting. |
 | `src/api/auth.rs` | Authentication middleware, user registration, and per-user service wiring. |
@@ -283,6 +284,38 @@ task progress are unchanged by finalization. The shared HTTP client has 5-second
 connect and 15-second per-request timeouts and does not follow redirects.
 Bot users must first open the private chat and press Start/send `/start`, and must
 not block the bot. No additional token or chat-ID environment variable is needed.
+
+### Important info
+
+Migration `0022_important_info.sql` adds user-owned folders and entries, separate
+from tasks. A folder is a category or a direct subcategory; entries can belong
+to either. Only empty folders can be deleted. Users can rename folders, and can
+move entries by editing their destination folder. Inaccessible targets return
+`404`; deleting a nonempty folder returns `409`.
+
+| Method | Path | Input / result |
+| --- | --- | --- |
+| GET | `/important-info` | `{folders, entries}`; entry metadata only |
+| POST | `/important-info/folders` | `{name, parent_id?}` (`null` or omitted for a category); returns folder (`201`) |
+| PUT/DELETE | `/important-info/folders/{id}` | Rename with `{name}` and return folder (`200`), or delete empty folder (`204`) |
+| POST | `/important-info/entries` | `{folder_id, title, value}`; returns entry metadata (`201`) |
+| GET/PUT/DELETE | `/important-info/entries/{id}` | Read `{value}` (`200`), replace with `{folder_id, title, value}` and return metadata (`200`), or delete (`204`) |
+
+Folder metadata is `{id, parent_id, name}` and entry metadata is
+`{id, folder_id, title}`. Values are nonblank text up to 16 KiB; original
+whitespace and leading zeros are preserved. No bot or assistant routes read these tables.
+
+To enable the tab, generate a 32-byte key with `openssl rand -hex 32` and store
+it as the backend-only `IMPORTANT_INFO_KEY` runtime secret. Use the same key
+across backend instances and restarts. Back it up securely, separately from the
+database; losing it makes stored values unreadable. Key rotation is not implemented.
+Without a key these routes return `503` and the rest of the app keeps working.
+The backend encrypts values before writing them with AES-256-GCM, fresh random
+nonces, and authenticated owner IDs. Folder names and titles are plaintext
+metadata; put sensitive data in the value. The backend decrypts on explicit
+reads, so this is server-side encryption at rest, not end-to-end encryption.
+Use HTTPS for the Mini App and keep request/response body logging disabled on
+these routes.
 
 ### Private-chat bot commands
 

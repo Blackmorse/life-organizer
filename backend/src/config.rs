@@ -1,10 +1,13 @@
 use std::{env, net::SocketAddr};
 
+use crate::service::information::InformationCipher;
+
 pub struct Config {
     pub database_url: String,
     pub telegram_bot_token: String,
     pub openai_key: String,
     pub bind_address: SocketAddr,
+    pub information_cipher: Option<InformationCipher>,
 }
 
 impl Config {
@@ -19,6 +22,13 @@ impl Config {
             return Err("OPENAI_KEY must not be empty".into());
         }
         Ok(Self {
+            information_cipher: match env::var("IMPORTANT_INFO_KEY") {
+                Ok(key) => Some(InformationCipher::from_hex(&key)?),
+                Err(env::VarError::NotPresent) => None,
+                Err(env::VarError::NotUnicode(_)) => {
+                    return Err("IMPORTANT_INFO_KEY must be a 64-character hex key".into());
+                }
+            },
             openai_key,
             telegram_bot_token,
             database_url: env::var("DATABASE_URL")

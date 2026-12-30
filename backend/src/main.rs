@@ -1,5 +1,5 @@
 use backend::{
-    api::{AppState, router},
+    api::{AppState, router_with_information},
     auth::TelegramAuth,
     config::Config,
     db::connect_and_migrate,
@@ -30,13 +30,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stopped,
     ));
     println!("Listening on {}", listener.local_addr()?);
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                eprintln!("failed to listen for shutdown signal: {error}");
-            }
-        })
-        .await?;
+    axum::serve(
+        listener,
+        router_with_information(state, config.information_cipher),
+    )
+    .with_graceful_shutdown(async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            eprintln!("failed to listen for shutdown signal: {error}");
+        }
+    })
+    .await?;
     let _ = stop.send(true);
     worker.await?;
     pool.close().await;

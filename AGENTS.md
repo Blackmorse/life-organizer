@@ -53,6 +53,9 @@ There are three logical app components but initially only two subprojects:
   attach one checklist; each attachment saves its own copy of the items and
   checkbox progress. Items can be checked in Reminder tasks or Tasks of the day
   without completing the reminder.
+- **Important info:** A separate Mini App library of labeled text entries,
+  organized in its own categories and subcategories. The backend encrypts saved
+  values using a separate runtime key; the bot and assistant have no access.
 
 ## Current repository stage
 
@@ -101,7 +104,7 @@ and polls Telegram Yes/No callbacks. PostgreSQL stores offers and polling progre
 private-chat `/today` resends the current daily list, while `/start` and `/help`
 explain commands. The worker registers Telegram command suggestions at startup
 and polls messages alongside callbacks. Commands reuse user-scoped daily logic.
-An advisory lock selects one worker. Subcategories and implementation
+An advisory lock selects one worker. Task subcategories and implementation
 plans are not implemented yet.
 
 Morning suggestions and informational reminder notes share one message per offer
@@ -240,6 +243,8 @@ docker build -t life-organizer-frontend ./frontend
 
 The backend listens on `0.0.0.0:3000` in its container and requires runtime
 `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, and `OPENAI_KEY` environment variables.
+Set `IMPORTANT_INFO_KEY` at runtime to enable Important info; see
+`backend/AGENTS.md` for key setup and backup requirements.
 PostgreSQL runs separately. Database migrations are embedded in the binary and
 applied at startup. Credentials are not needed during image builds.
 

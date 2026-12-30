@@ -1,5 +1,24 @@
 import type { TaskUrgency } from './urgency'
 
+export interface InformationFolder {
+  id: number
+  parent_id: number | null
+  name: string
+}
+
+export interface InformationEntry {
+  id: number
+  folder_id: number
+  title: string
+}
+
+export interface InformationLibrary {
+  folders: InformationFolder[]
+  entries: InformationEntry[]
+}
+
+export type InformationEntryInput = Omit<InformationEntry, 'id'> & { value: string }
+
 export interface Category {
   id: number
   user_id: number

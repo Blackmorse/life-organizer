@@ -1,3 +1,5 @@
+pub mod information;
+
 use serde::{Deserialize, Serialize};
 
 /// Unfinished ordinary work absent from today's picks, ordered by urgency.

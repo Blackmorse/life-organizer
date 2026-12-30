@@ -76,6 +76,179 @@ async fn request_as(
 }
 
 #[tokio::test]
+async fn important_info_is_owned_and_values_are_only_returned_on_open() {
+    const LIST: &str = "/important-info";
+    const FOLDERS: &str = "/important-info/folders";
+    const ENTRIES: &str = "/important-info/entries";
+    const VALUE: &str = "  000-test-number\nLine two  ";
+    let db = TestDb::new().await;
+    let app = db.app_with_information();
+    let other = support::TELEGRAM_ID + 1;
+    assert_eq!(
+        request(&db.app(), "GET", LIST, None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE,
+    );
+    let response = app
+        .clone()
+        .oneshot(Request::get(LIST).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let (status, root) = request(&app, "POST", FOLDERS, Some(json!({"name": " Personal "}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(root["name"], "Personal");
+    let child_input = json!({"name": "Identity", "parent_id": root["id"]});
+    assert_eq!(
+        request_as(&app, other, "POST", FOLDERS, Some(child_input.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND,
+    );
+    let (status, child) = request(&app, "POST", FOLDERS, Some(child_input)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let root_path = format!("{FOLDERS}/{}", root["id"]);
+    let child_path = format!("{FOLDERS}/{}", child["id"]);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            FOLDERS,
+            Some(json!({"name": "Too deep", "parent_id": child["id"]}))
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(
+        request(&app, "DELETE", &root_path, None).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let input = json!({"folder_id": child["id"], "title": "Social number", "value": VALUE});
+    assert_eq!(
+        request_as(&app, other, "POST", ENTRIES, Some(input.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND,
+    );
+    let (status, entry) = request(&app, "POST", ENTRIES, Some(input)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(entry.get("value").is_none());
+    let path = format!("{ENTRIES}/{}", entry["id"]);
+    let encrypted: Vec<u8> = sqlx::query_scalar("SELECT encrypted_value FROM information_entries")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        !encrypted
+            .windows(VALUE.len())
+            .any(|part| part == VALUE.as_bytes())
+    );
+    assert_eq!(
+        request(&app, "GET", LIST, None).await,
+        (
+            StatusCode::OK,
+            json!({
+                "folders": [root, child], "entries": [entry]
+            })
+        )
+    );
+    assert_eq!(
+        request_as(&app, other, "GET", LIST, None).await.1,
+        json!({"folders": [], "entries": []})
+    );
+    for method in ["GET", "DELETE"] {
+        assert_eq!(
+            request_as(&app, other, method, &path, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(&path)
+                .header(
+                    "authorization",
+                    support::authorization_for(support::TELEGRAM_ID),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"value": VALUE})
+    );
+    assert_eq!(
+        request(&app, "DELETE", &child_path, None).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let (_, foreign_folder) = request_as(
+        &app,
+        other,
+        "POST",
+        FOLDERS,
+        Some(json!({"name": "Foreign"})),
+    )
+    .await;
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            &path,
+            Some(json!({"folder_id": foreign_folder["id"], "title": "Moved", "value": VALUE}))
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND,
+    );
+    let update = json!({"folder_id": root["id"], "title": "Updated", "value": VALUE});
+    assert_eq!(
+        request_as(&app, other, "PUT", &path, Some(update.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&app, "PUT", &path, Some(update)).await.0,
+        StatusCode::OK
+    );
+    let updated: Vec<u8> = sqlx::query_scalar("SELECT encrypted_value FROM information_entries")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_ne!(updated, encrypted);
+    assert_eq!(
+        request(&app, "GET", &path, None).await.1,
+        json!({"value": VALUE})
+    );
+    assert_eq!(
+        request(&app, "PUT", &child_path, Some(json!({"name": "Documents"})))
+            .await
+            .1["name"],
+        "Documents"
+    );
+    assert_eq!(
+        request(&app, "DELETE", &child_path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&app, "DELETE", &path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&app, "DELETE", &root_path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
 async fn reminder_checklists_are_owned_reusable_snapshots_with_independent_progress() {
     let db = TestDb::new().await;
     let app = db.app();

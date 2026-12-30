@@ -223,6 +223,62 @@ describe('workspace', () => {
     await user.click(await screen.findByRole('menuitem', { name: action }))
   }
 
+  it('organizes important info and fetches a saved value only when an entry opens', async () => {
+    const workspaceFetch = mockApi()
+    const folders = [{ id: 1, parent_id: null as number | null, name: 'Personal' }]
+    const entries: { id: number, folder_id: number, title: string }[] = []
+    let allowSave = false
+    const secret = '000-test-number'
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
+      if (!url.startsWith('/api/important-info')) return workspaceFetch(url, options)
+      expect(new Headers(options?.headers).get('Authorization')).toBe('tma signed-test-init-data')
+      if (url === '/api/important-info') return Response.json({ folders, entries })
+      if (url === '/api/important-info/folders') {
+        const input = JSON.parse(String(options?.body))
+        expect(input).toEqual({ name: 'Identity', parent_id: 1 })
+        const folder = { ...input, id: 2 }
+        folders.push(folder)
+        return Response.json(folder, { status: 201 })
+      }
+      if (url === '/api/important-info/entries') {
+        const input = JSON.parse(String(options?.body))
+        expect(input).toEqual({ folder_id: 2, title: 'Social number', value: secret })
+        if (!allowSave) return Response.json({ error: 'Could not save' }, { status: 500 })
+        const entry = { id: 1, folder_id: input.folder_id, title: input.title }
+        entries.push(entry)
+        return Response.json(entry, { status: 201 })
+      }
+      if (url === '/api/important-info/entries/1' && options?.method === 'GET') return Response.json({ value: secret })
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    renderWorkspace()
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/important-info')).toBe(false)
+    await user.click(screen.getByRole('tab', { name: 'Important info' }))
+    await user.click(await screen.findByRole('button', { name: 'Add subcategory' }))
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Identity')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    const identity = screen.getByRole('button', { name: 'Identity' })
+    await user.click(within(identity.closest('li')!).getByRole('button', { name: 'Add entry' }))
+    await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Social number')
+    await user.type(screen.getByRole('textbox', { name: 'Value' }), secret)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Value' })).toHaveValue(secret)
+    allowSave = true
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/important-info/entries/1')).toBe(false)
+    await user.type(screen.getByRole('searchbox', { name: 'Search categories and entry titles' }), 'social')
+    expect(screen.getByRole('button', { name: 'Identity' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Social number' }))
+    expect(await screen.findByText(secret)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByText(secret)).not.toBeInTheDocument())
+  })
+
   it('moves one selected step to tomorrow and keeps failed date moves retryable', async () => {
     const fetchMock = mockApi([{ id: 1, user_id: 1, description: 'Work' }], [
       { id: 1, category_id: 1, description: 'Build', urgency: 'soon', completed: false, subtasks: [{ id: 'a', description: 'Design', completed: false }, { id: 'b', description: 'Ship', completed: false }] },
