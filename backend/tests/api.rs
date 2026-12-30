@@ -82,12 +82,8 @@ async fn important_info_is_owned_and_values_are_only_returned_on_open() {
     const ENTRIES: &str = "/important-info/entries";
     const VALUE: &str = "  000-test-number\nLine two  ";
     let db = TestDb::new().await;
-    let app = db.app_with_information();
+    let app = db.app();
     let other = support::TELEGRAM_ID + 1;
-    assert_eq!(
-        request(&db.app(), "GET", LIST, None).await.0,
-        StatusCode::SERVICE_UNAVAILABLE,
-    );
     let response = app
         .clone()
         .oneshot(Request::get(LIST).body(Body::empty()).unwrap())
@@ -136,15 +132,12 @@ async fn important_info_is_owned_and_values_are_only_returned_on_open() {
     assert_eq!(status, StatusCode::CREATED);
     assert!(entry.get("value").is_none());
     let path = format!("{ENTRIES}/{}", entry["id"]);
-    let encrypted: Vec<u8> = sqlx::query_scalar("SELECT encrypted_value FROM information_entries")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert!(
-        !encrypted
-            .windows(VALUE.len())
-            .any(|part| part == VALUE.as_bytes())
-    );
+    let stored: (Vec<u8>, bool) =
+        sqlx::query_as("SELECT value, needs_decryption FROM information_entries")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, (VALUE.as_bytes().to_vec(), false));
     assert_eq!(
         request(&app, "GET", LIST, None).await,
         (
@@ -208,7 +201,7 @@ async fn important_info_is_owned_and_values_are_only_returned_on_open() {
         .0,
         StatusCode::NOT_FOUND,
     );
-    let update = json!({"folder_id": root["id"], "title": "Updated", "value": VALUE});
+    let update = json!({"folder_id": root["id"], "title": "Updated", "value": "New value"});
     assert_eq!(
         request_as(&app, other, "PUT", &path, Some(update.clone()))
             .await
@@ -219,14 +212,9 @@ async fn important_info_is_owned_and_values_are_only_returned_on_open() {
         request(&app, "PUT", &path, Some(update)).await.0,
         StatusCode::OK
     );
-    let updated: Vec<u8> = sqlx::query_scalar("SELECT encrypted_value FROM information_entries")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_ne!(updated, encrypted);
     assert_eq!(
         request(&app, "GET", &path, None).await.1,
-        json!({"value": VALUE})
+        json!({"value": "New value"})
     );
     assert_eq!(
         request(&app, "PUT", &child_path, Some(json!({"name": "Documents"})))
@@ -245,6 +233,71 @@ async fn important_info_is_owned_and_values_are_only_returned_on_open() {
     assert_eq!(
         request(&app, "DELETE", &root_path, None).await.0,
         StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn legacy_important_info_converts_with_the_previous_key_only_once() {
+    use backend::db::{MIGRATOR, migrate_legacy_information};
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+
+    const VALUE: &str = "  001\n\0ä  ";
+    let db = TestDb::new_at_version(23).await;
+    let key = [0x71; 32];
+    let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
+    let nonce = [0x42; 12];
+    let mut ciphertext = VALUE.as_bytes().to_vec();
+    cipher
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(db.user.id.to_be_bytes()),
+            &mut ciphertext,
+        )
+        .unwrap();
+    let encrypted = [nonce.as_slice(), &ciphertext].concat();
+    let id: i64 = sqlx::query_scalar(
+        "WITH folder AS (
+            INSERT INTO information_folders (user_id, name) VALUES ($1, 'Personal') RETURNING id
+         )
+         INSERT INTO information_entries (user_id, folder_id, title, encrypted_value)
+         SELECT $1, id, 'Old entry', $2 FROM folder RETURNING id",
+    )
+    .bind(db.user.id)
+    .bind(&encrypted)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    MIGRATOR.run(&db.pool).await.unwrap();
+    for previous_key in [None, Some("99".repeat(32))] {
+        assert!(
+            migrate_legacy_information(&db.pool, previous_key.as_deref())
+                .await
+                .is_err()
+        );
+        let stored: (Vec<u8>, bool) =
+            sqlx::query_as("SELECT value, needs_decryption FROM information_entries WHERE id = $1")
+                .bind(id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, (encrypted.clone(), true));
+    }
+
+    migrate_legacy_information(&db.pool, Some(&hex::encode(key)))
+        .await
+        .unwrap();
+    migrate_legacy_information(&db.pool, None).await.unwrap();
+    let path = format!("/important-info/entries/{id}");
+    assert_eq!(
+        request(&db.app(), "GET", &path, None).await,
+        (StatusCode::OK, json!({"value": VALUE})),
+    );
+    assert_eq!(
+        request_as(&db.app(), support::TELEGRAM_ID + 1, "GET", &path, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND,
     );
 }
 

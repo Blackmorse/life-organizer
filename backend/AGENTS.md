@@ -70,7 +70,7 @@ plans. PostgreSQL is the chosen relational database for persistent storage.
 | `src/dao/scheduled.rs`, `src/service/scheduled.rs`, `src/api/scheduled.rs` | Recurring templates, daily snapshots, validation, ownership, and scheduled-task routes. |
 | `src/dao/reminder.rs`, `src/service/reminder.rs`, `src/api/reminder.rs` | One-time reminders, required date/optional time validation, owned CRUD, completion, and daily removal. |
 | `src/{dao,service,api}/checklist.rs` | Owned checklist library and independent reminder attachments. |
-| `src/{dao,service,api}/information.rs` | Owned Important info folders, entry metadata, and encrypted values. |
+| `src/{dao,service,api}/information.rs` | Owned Important info folders, entry metadata, and on-demand values. |
 | `src/reminder_alerts.rs`, `src/dao/reminder_alert.rs` | Independent reminder-alert delivery, durable schedule identities, live filtering, and retry leases. |
 | `src/service/notification.rs` | Transport-independent message sender boundary and daily summary formatting. |
 | `src/api/auth.rs` | Authentication middleware, user registration, and per-user service wiring. |
@@ -304,17 +304,16 @@ Folder metadata is `{id, parent_id, name}` and entry metadata is
 `{id, folder_id, title}`. Values are nonblank text up to 16 KiB; original
 whitespace and leading zeros are preserved. No bot or assistant routes read these tables.
 
-To enable the tab, generate a 32-byte key with `openssl rand -hex 32` and store
-it as the backend-only `IMPORTANT_INFO_KEY` runtime secret. Use the same key
-across backend instances and restarts. Back it up securely, separately from the
-database; losing it makes stored values unreadable. Key rotation is not implemented.
-Without a key these routes return `503` and the rest of the app keeps working.
-The backend encrypts values before writing them with AES-256-GCM, fresh random
-nonces, and authenticated owner IDs. Folder names and titles are plaintext
-metadata; put sensitive data in the value. The backend decrypts on explicit
-reads, so this is server-side encryption at rest, not end-to-end encryption.
-Use HTTPS for the Mini App and keep request/response body logging disabled on
-these routes.
+Values are stored as unencrypted UTF-8 in PostgreSQL. The API checks ownership
+on every read and write; direct database and backup access can reveal values.
+
+Migration `0024_plaintext_important_info.sql` marks rows from the encrypted
+version for one-time conversion at startup. Stop old instances before upgrading.
+If encrypted entries exist, keep the previous `IMPORTANT_INFO_KEY` for the first
+startup. A missing or wrong key leaves those entries intact and stops startup;
+retry with the correct key. After successful conversion, remove the key from
+the runtime configuration. New databases and upgrades with no encrypted entries
+never need a key.
 
 ### Private-chat bot commands
 

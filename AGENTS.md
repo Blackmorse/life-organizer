@@ -54,8 +54,8 @@ There are three logical app components but initially only two subprojects:
   checkbox progress. Items can be checked in Reminder tasks or Tasks of the day
   without completing the reminder.
 - **Important info:** A separate Mini App library of labeled text entries,
-  organized in its own categories and subcategories. The backend encrypts saved
-  values using a separate runtime key; the bot and assistant have no access.
+  organized in its own categories and subcategories. Every operation is scoped
+  to the signed-in owner; the bot and assistant have no access.
 
 ## Current repository stage
 
@@ -234,8 +234,6 @@ docker build -t life-organizer-frontend ./frontend
 
 The backend listens on `0.0.0.0:3000` in its container and requires runtime
 `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, and `OPENAI_KEY` environment variables.
-Set `IMPORTANT_INFO_KEY` at runtime to enable Important info; see
-`backend/AGENTS.md` for key setup and backup requirements.
 PostgreSQL runs separately. Database migrations are embedded in the binary and
 applied at startup. Credentials are not needed during image builds.
 

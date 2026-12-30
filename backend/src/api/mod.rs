@@ -42,13 +42,6 @@ pub(super) struct Workspace {
 }
 
 pub fn router(state: AppState) -> Router {
-    router_with_information(state, None)
-}
-
-pub fn router_with_information(
-    state: AppState,
-    cipher: Option<crate::service::information::InformationCipher>,
-) -> Router {
     Router::new()
         .route(
             "/me",
@@ -150,7 +143,7 @@ pub fn router_with_information(
             "/tasks/{id}",
             get(task::get).put(task::update).delete(task::delete),
         )
-        .merge(information::routes(cipher))
+        .merge(information::routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::authenticate,

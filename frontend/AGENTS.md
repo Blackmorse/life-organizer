@@ -18,7 +18,6 @@ standalone browser.
   Entries can be created, edited, moved between folders, and deleted. Search
   matches folder names and entry titles. Values are fetched only when an entry
   opens; they are kept out of browser storage, task views, and Telegram messages.
-  The backend needs `IMPORTANT_INFO_KEY` to enable the feature.
 
 - Tasks of the day has **Move to another day** controls for unfinished ordinary
   tasks, selected task groups, individual steps, and reminders. A MUI menu offers

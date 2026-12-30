@@ -25,7 +25,6 @@ impl IntoResponse for ServiceError {
                 StatusCode::CONFLICT
             }
             Self::Storage(_) | Self::InformationStorage => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::InformationUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
         let error = if let Self::Storage(source) = &self {
             eprintln!("storage error: {source:?}");
