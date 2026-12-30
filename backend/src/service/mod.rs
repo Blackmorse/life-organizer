@@ -33,8 +33,6 @@ pub enum ServiceError {
     Conflict,
     #[error("Move or delete the entries and subcategories in this folder first")]
     InformationFolderNotEmpty,
-    #[error("Important info needs a storage key configured on the server")]
-    InformationUnavailable,
     #[error("Important info storage operation failed")]
     InformationStorage,
     #[error("archived tasks are read-only; restore the task first")]

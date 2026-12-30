@@ -1,5 +1,5 @@
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{FromRequestParts, Path, rejection::JsonRejection},
     http::{StatusCode, request::Parts},
     routing::{get, post, put},
@@ -9,13 +9,10 @@ use super::AppState;
 use crate::{
     dao::information::PgInformationDao,
     domain::{User, information::*},
-    service::{
-        ServiceError,
-        information::{InformationCipher, InformationService},
-    },
+    service::{ServiceError, information::InformationService},
 };
 
-pub(super) fn routes(cipher: Option<InformationCipher>) -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/important-info", get(list))
         .route("/important-info/folders", post(create_folder))
@@ -28,7 +25,6 @@ pub(super) fn routes(cipher: Option<InformationCipher>) -> Router<AppState> {
             "/important-info/entries/{id}",
             get(read_value).put(update_entry).delete(delete_entry),
         )
-        .layer(Extension(cipher))
 }
 
 impl FromRequestParts<AppState> for InformationService {
@@ -42,16 +38,10 @@ impl FromRequestParts<AppState> for InformationService {
             .extensions
             .get::<User>()
             .ok_or(ServiceError::InformationStorage)?;
-        let cipher = parts
-            .extensions
-            .get::<Option<InformationCipher>>()
-            .and_then(Clone::clone)
-            .ok_or(ServiceError::InformationUnavailable)?;
-        Ok(Self::new(
-            Box::new(PgInformationDao::new(state.pool.clone(), user.id)),
+        Ok(Self::new(Box::new(PgInformationDao::new(
+            state.pool.clone(),
             user.id,
-            cipher,
-        ))
+        ))))
     }
 }
 

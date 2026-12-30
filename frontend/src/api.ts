@@ -24,9 +24,6 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
 
   if (!response.ok) {
     if (response.status === 401) throw new AuthorizationError('Telegram authorization expired or was rejected. Close and reopen the Mini App from your bot’s menu button.')
-    if (response.status === 503 && path.startsWith('/important-info')) {
-      throw new Error('Important info is unavailable. Check that the backend has a storage key configured.')
-    }
     const text = await response.text()
     let message = text || `API request failed (${response.status}).`
     try {

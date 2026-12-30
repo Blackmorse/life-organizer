@@ -36,7 +36,7 @@ pub(crate) trait InformationDao: Send + Sync {
         id: Option<i64>,
         folder_id: i64,
         title: &str,
-        encrypted_value: Vec<u8>,
+        value: &[u8],
     ) -> Result<Option<InformationEntry>, InformationDaoError>;
     async fn delete_entry(&self, id: i64) -> Result<bool, InformationDaoError>;
 }
@@ -154,7 +154,8 @@ impl InformationDao for PgInformationDao {
 
     async fn read_value(&self, id: i64) -> Result<Option<Vec<u8>>, InformationDaoError> {
         Ok(sqlx::query_scalar(
-            "SELECT encrypted_value FROM information_entries WHERE user_id = $1 AND id = $2",
+            "SELECT value FROM information_entries
+             WHERE user_id = $1 AND id = $2 AND NOT needs_decryption",
         )
         .bind(self.user_id)
         .bind(id)
@@ -167,19 +168,19 @@ impl InformationDao for PgInformationDao {
         id: Option<i64>,
         folder_id: i64,
         title: &str,
-        encrypted_value: Vec<u8>,
+        value: &[u8],
     ) -> Result<Option<InformationEntry>, InformationDaoError> {
         let query = match id {
             Some(_) => {
                 "UPDATE information_entries AS entry
-                 SET folder_id = folder.id, title = $3, encrypted_value = $4
+                 SET folder_id = folder.id, title = $3, value = $4
                  FROM information_folders AS folder
                  WHERE folder.user_id = $1 AND folder.id = $2
-                   AND entry.user_id = $1 AND entry.id = $5
+                   AND entry.user_id = $1 AND entry.id = $5 AND NOT entry.needs_decryption
                  RETURNING entry.id, entry.folder_id, entry.title"
             }
             None => {
-                "INSERT INTO information_entries (user_id, folder_id, title, encrypted_value)
+                "INSERT INTO information_entries (user_id, folder_id, title, value)
                  SELECT $1, id, $3, $4 FROM information_folders WHERE user_id = $1 AND id = $2
                  RETURNING id, folder_id, title"
             }
@@ -188,7 +189,7 @@ impl InformationDao for PgInformationDao {
             .bind(self.user_id)
             .bind(folder_id)
             .bind(title)
-            .bind(encrypted_value);
+            .bind(value);
         let result = match id {
             Some(id) => query.bind(id).fetch_optional(&self.pool).await,
             None => query.fetch_optional(&self.pool).await,
