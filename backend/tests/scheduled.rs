@@ -41,9 +41,9 @@ async fn accept_scheduled(db: &TestDb) {
         .unwrap();
     let store = backend::dao::morning::MorningStore::new(db.pool.clone());
     store.sweep().await.unwrap();
-    let id: i64 = sqlx::query_scalar("UPDATE morning_offers SET due_at = statement_timestamp() - interval '1 second' RETURNING id")
+    sqlx::query("UPDATE morning_offers SET due_at = statement_timestamp() - interval '1 second' RETURNING id")
         .fetch_one(&db.pool).await.unwrap();
-    store.decide(id, support::TELEGRAM_ID, true).await.unwrap();
+    store.claim().await.unwrap().unwrap();
 }
 
 #[tokio::test]

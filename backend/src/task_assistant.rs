@@ -52,7 +52,7 @@ the exact listed task_id, date 'today', 'tomorrow', or explicit future YYYY-MM-D
 zero-based subtask_index from that listing for a named step. Omit subtask_index to select the \
 whole task (all its current steps). This selects existing work, not create_task or add_subtask. \
 Only do this on explicit selection/planning intent. Future planning leaves today's picks intact \
-and offers the work at 08:00 with Yes/No buttons. Today adds immediately. Timezone defaults to \
+and adds the work automatically at 08:00 on the chosen date. Today adds immediately. Timezone defaults to \
 saved user history (UTC if none); provide timezone only when explicitly supplied as an IANA name. \
 Never guess dates, years or timezones; ask for an exact date for other relative dates. \
 To move/defer/reschedule daily work, first list_tasks_of_the_day, then use move_task_of_the_day \
@@ -220,14 +220,14 @@ impl Outcome {
                     if *today {
                         ""
                     } else {
-                        " The bot will offer it at 08:00 with Yes/No buttons."
+                        " It will join Tasks of the day at 08:00."
                     }
                 ),
                 *today,
             ),
             Self::Moved { item, destination } => (
                 format!(
-                    "Moved: {}{} — {} ({}). The bot will offer it at 08:00.",
+                    "Moved: {}{} — {} ({}). It will join Tasks of the day at 08:00.",
                     item.task,
                     item.subtask
                         .as_ref()
@@ -379,8 +379,8 @@ impl Tool for AssistantTool {
 
     fn description(&self) -> String {
         match self.kind {
-            ToolKind::PlanTask => "Select an existing ordinary task or step for today, tomorrow or a future YYYY-MM-DD. Requires exact task_id from list_active_tasks and optional zero-based subtask_index. Without an index selects all current steps, or the whole task if none. Today adds immediately; future dates leave today's picks intact and create an 08:00 Yes/No offer. Optional timezone must be an explicitly supplied IANA name; otherwise saved history, then UTC, is used.",
-            ToolKind::MoveDaily => "Move explicitly requested unfinished daily ordinary work to a future 08:00 offer, or reschedule a reminder preserving saved local time/timezone. Requires exact id from list_tasks_of_the_day. date is tomorrow or explicit YYYY-MM-DD. Scheduled work cannot move.",
+            ToolKind::PlanTask => "Select an existing ordinary task or step for today, tomorrow or a future YYYY-MM-DD. Requires exact task_id from list_active_tasks and optional zero-based subtask_index. Without an index selects all current steps, or the whole task if none. Today adds immediately; future dates leave today's picks intact and add eligible work automatically at 08:00 on the planned date. Optional timezone must be an explicitly supplied IANA name; otherwise saved history, then UTC, is used.",
+            ToolKind::MoveDaily => "Move explicitly requested unfinished daily ordinary work to a future date for automatic selection at 08:00, or reschedule a reminder preserving saved local time/timezone. Requires exact id from list_tasks_of_the_day. date is tomorrow or explicit YYYY-MM-DD. Scheduled work cannot move.",
             ToolKind::CompleteDaily => "Mark one explicitly requested item from list_tasks_of_the_day completed by its exact id. Supports ordinary tasks and steps, scheduled occurrences (scheduled:<occurrence-id>) and their steps (scheduled_step:<occurrence-id>:<index>), and reminders. Scheduled completion changes today's occurrence only. Never guess an id.",
             ToolKind::ListDaily => "List all currently selected Tasks of the day, including ordinary work, scheduled occurrences and their steps, and reminders. Returns exact ids, task names, category, optional subtask and completion state. Parents and steps have separate ids. Use this listing before completion, including scheduled completion.",
             ToolKind::ListCategories => "List ALL task categories with their exact numeric ids and names. Required before create_task to obtain a valid category_id.",
@@ -954,7 +954,7 @@ mod tests {
             assert_eq!(response.1, date == "today");
             assert!(response.0.contains("Release <app>"));
             assert_eq!(response.0.contains("Deploy backend"), index.is_some());
-            assert_eq!(response.0.contains("08:00 with Yes/No"), date != "today");
+            assert_eq!(response.0.contains("at 08:00"), date != "today");
             assert!(response.0.contains(timezone.unwrap_or("Europe/Berlin")));
             assert_eq!(server.requests.lock().unwrap().len(), 3);
         }

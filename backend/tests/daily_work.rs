@@ -215,10 +215,7 @@ async fn planning_without_timezone_history_defaults_to_utc_and_requires_fresh_li
 #[tokio::test]
 async fn moving_selected_work_preserves_progress_and_hands_off_only_on_target_date() {
     use backend::{
-        dao::{
-            maintenance,
-            morning::{Decision, MorningStore},
-        },
+        dao::{maintenance, morning::MorningStore},
         planning,
     };
     use chrono::{Duration, Utc};
@@ -317,13 +314,7 @@ async fn moving_selected_work_preserves_progress_and_hands_off_only_on_target_da
     assert_eq!(due, planning::at(zone, day, 8));
     assert_eq!(until, planning::at(zone, day.succ_opt().unwrap(), 2));
     let store = MorningStore::new(db.pool.clone());
-    assert_eq!(
-        store
-            .decide(offer, support::TELEGRAM_ID, true)
-            .await
-            .unwrap(),
-        Decision::Unavailable
-    );
+    assert!(store.claim().await.unwrap().is_none());
     // Bring delivery forward to exercise existing acceptance with the preserved stable ID.
     sqlx::query(
         "UPDATE morning_offers SET due_at=statement_timestamp()-interval '1 second' WHERE id=$1",
@@ -332,13 +323,7 @@ async fn moving_selected_work_preserves_progress_and_hands_off_only_on_target_da
     .execute(&db.pool)
     .await
     .unwrap();
-    assert_eq!(
-        store
-            .decide(offer, support::TELEGRAM_ID, true)
-            .await
-            .unwrap(),
-        Decision::Accepted(1)
-    );
+    store.claim().await.unwrap().unwrap();
     assert_eq!(
         daily.list().await.unwrap()[0].subtask_id,
         original.subtasks[1].id.clone().unwrap()
@@ -417,7 +402,7 @@ async fn reminder_move_preserves_local_time_across_dst_and_invalidates_old_offer
         .bind(db.user.id).fetch_one(&db.pool).await.unwrap();
     let dao = PgDailyWorkDao::new(db.pool.clone(), db.user.id);
     let item = find(&dao.list().await.unwrap(), &format!("reminder:{id}"));
-    let offer: i64 = sqlx::query_scalar("INSERT INTO morning_offers(user_id,timezone,reset_at,due_at,valid_until,state) VALUES($1,'Europe/Berlin',statement_timestamp()-interval '6 hours',statement_timestamp()-interval '1 hour',statement_timestamp()+interval '1 day','sent') RETURNING id")
+    let offer: i64 = sqlx::query_scalar("INSERT INTO morning_offers(user_id,timezone,reset_at,due_at,valid_until,state) VALUES($1,'Europe/Berlin',statement_timestamp()-interval '6 hours',statement_timestamp()-interval '1 hour',statement_timestamp()+interval '1 day','pending') RETURNING id")
         .bind(db.user.id).fetch_one(&db.pool).await.unwrap();
     sqlx::query("INSERT INTO morning_offer_reminder_items(offer_id,reminder_id,due_at,timezone,kind) SELECT $1,id,due_at,timezone,'today' FROM reminder_tasks WHERE id=$2")
         .bind(offer).bind(id).execute(&db.pool).await.unwrap();
@@ -436,13 +421,12 @@ async fn reminder_move_preserves_local_time_across_dst_and_invalidates_old_offer
     assert_eq!(due, Utc.with_ymd_and_hms(2030, 4, 2, 7, 45, 0).unwrap());
     assert!(selected.is_none());
     assert!(!completed);
-    assert_eq!(
-        backend::dao::morning::MorningStore::new(db.pool.clone())
-            .decide(offer, support::TELEGRAM_ID, true)
-            .await
-            .unwrap(),
-        backend::dao::morning::Decision::Accepted(0)
-    );
+    backend::dao::morning::MorningStore::new(db.pool.clone())
+        .claim()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(dao.list().await.unwrap().is_empty());
     backend::dao::maintenance::prepare_reminders_at(
         &db.pool,
         Utc.with_ymd_and_hms(2030, 4, 2, 6, 0, 0).unwrap(),

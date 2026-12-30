@@ -46,7 +46,7 @@ export function DailyPickButton({ taskId, step, steps = [], index, label, disabl
       <DialogTitle>Plan task</DialogTitle>
       <DialogContent>
         {failed && <Alert severity="error" sx={{ mb: 2 }}>Could not plan this task. Your selected date is kept. Retry, or cancel to review the workspace error.</Alert>}
-        <DialogContentText sx={{ mb: 2 }}>{label}. The bot will offer it at 08:00 on the chosen date ({timezone}). Today's selection and progress stay saved.</DialogContentText>
+        <DialogContentText sx={{ mb: 2 }}>{label}. It'll be added to Tasks of the day at 08:00 on the chosen date ({timezone}). Today's selection and progress stay saved.</DialogContentText>
         <TextField label="Target date" type="date" fullWidth required value={date} disabled={busy} onChange={(event) => setDate(event.target.value)} slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: minimum, max: '9998-12-31' } }} />
       </DialogContent>
       <DialogActions>

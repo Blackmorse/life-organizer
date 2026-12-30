@@ -161,9 +161,6 @@ mod tests {
         async fn configure_commands(&self) -> Result<(), NotificationError> {
             unreachable!()
         }
-        async fn offer(&self, _: i64, _: i64, _: &[String]) -> Result<(), NotificationError> {
-            unreachable!()
-        }
         async fn updates(&self, _: i64) -> Result<Vec<BotUpdate>, NotificationError> {
             unreachable!()
         }

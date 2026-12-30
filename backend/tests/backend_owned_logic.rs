@@ -1,13 +1,10 @@
 mod support;
 
 use backend::{
-    dao::{
-        CategoryDao, DailyDao, PgDailyDao, TaskDao, maintenance,
-        morning::{Decision, MorningStore},
-    },
+    dao::{CategoryDao, DailyDao, PgDailyDao, TaskDao, maintenance, morning::MorningStore},
     domain::TaskUrgency,
 };
-use support::{TELEGRAM_ID, TestDb};
+use support::TestDb;
 
 #[tokio::test]
 async fn upgrade_removes_application_routines_and_triggers_without_changing_saved_work() {
@@ -123,13 +120,11 @@ async fn reminder_acceptance_caps_expiry_even_when_offer_was_extended() {
         .bind(db.user.id).bind(instant-chrono::Duration::minutes(1)).bind(expiry+chrono::Duration::days(1)).fetch_one(&db.pool).await.unwrap();
     sqlx::query("INSERT INTO morning_offer_reminder_items(offer_id,reminder_id,due_at,timezone,kind) VALUES ($1,$2,$3,'UTC','today')")
         .bind(offer).bind(reminder).bind(event).execute(&db.pool).await.unwrap();
-    assert_eq!(
-        MorningStore::new(db.pool.clone())
-            .decide(offer, TELEGRAM_ID, true)
-            .await
-            .unwrap(),
-        Decision::Accepted(1)
-    );
+    MorningStore::new(db.pool.clone())
+        .claim()
+        .await
+        .unwrap()
+        .unwrap();
     let selected: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT selected_until FROM reminder_tasks WHERE id=$1")
             .bind(reminder)
