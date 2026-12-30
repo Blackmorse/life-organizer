@@ -5,6 +5,7 @@ pub use backlog::BacklogService;
 pub use checklist::ChecklistService;
 mod daily;
 mod daily_work;
+pub mod information;
 pub use daily_work::DailyWorkService;
 mod reminder;
 pub use reminder::ReminderService;
@@ -30,6 +31,12 @@ pub enum ServiceError {
     InvalidInput(&'static str),
     #[error("category still contains tasks")]
     Conflict,
+    #[error("Move or delete the entries and subcategories in this folder first")]
+    InformationFolderNotEmpty,
+    #[error("Important info needs a storage key configured on the server")]
+    InformationUnavailable,
+    #[error("Important info storage operation failed")]
+    InformationStorage,
     #[error("archived tasks are read-only; restore the task first")]
     TaskArchived,
     #[error("storage operation failed")]

@@ -10,6 +10,9 @@ through without losing sight of longer-term work.
   break them into smaller steps.
 - **Keep extra context:** Add optional detailed notes to tasks and steps, visible
   when you expand their Mini App details.
+- **Save important information:** Keep reference numbers and other text in a
+  separate Mini App tab, organized by category and subcategory. Saved values are
+  encrypted in storage and shown when you open an entry.
 - **Plan your day:** Pick tasks or individual steps for today, plan ahead for
   tomorrow, and decide whether to carry unfinished work forward.
 - **Keep routines and dates in view:** Set recurring tasks and one-time reminders

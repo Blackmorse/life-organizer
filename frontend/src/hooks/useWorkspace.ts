@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, AuthorizationError } from '../api'
 import { normalizeReminders } from '../reminders'
 import type { Category, Checklist, ChecklistInput, DailyTask, Subtask, Task, TaskInput, ScheduledTask, ScheduledTaskInput, ScheduledOccurrence, ReminderChecklist, ReminderTask, ReminderTaskInput } from '../types'
@@ -19,6 +19,11 @@ export function useWorkspace() {
   const [revision, setRevision] = useState(0)
   const mutationInFlight = useRef(false)
   const mutationVersion = useRef(0)
+
+  const requireAuthorization = useCallback((cause: AuthorizationError) => {
+    setError(cause.message)
+    setAuthorizationRequired(true)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -161,7 +166,7 @@ export function useWorkspace() {
   }
 
   return {
-    categories, tasks, dailyTasks, tomorrowTasks, scheduledTasks, scheduledDaily, reminders, checklists, loading, saving, error, authorizationRequired,
+    categories, tasks, dailyTasks, tomorrowTasks, scheduledTasks, scheduledDaily, reminders, checklists, loading, saving, error, authorizationRequired, requireAuthorization,
     saveChecklist: (input: ChecklistInput, id?: number) => mutate(async () => {
       const checklist = await api.saveChecklist(input, id)
       setChecklists((items) => id === undefined ? [...items, checklist] : items.map((item) => item.id === id ? checklist : item))

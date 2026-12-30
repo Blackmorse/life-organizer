@@ -6,6 +6,7 @@ pub use checklist::PgChecklistDao;
 mod daily;
 mod daily_move;
 pub mod daily_work;
+pub(crate) mod information;
 mod reminder;
 pub mod reminder_alert;
 pub use reminder::{PgReminderDao, ReminderDao};

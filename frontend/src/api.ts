@@ -1,5 +1,6 @@
 import type { Category, Checklist, ChecklistInput, DailyTask, Subtask, Task, TaskInput, ScheduledTask, ScheduledTaskInput, ScheduledOccurrence, ReminderChecklist, ReminderTask, ReminderTaskInput } from './types'
 import { getTelegramInitData } from './telegram'
+import type { InformationEntry, InformationEntryInput, InformationFolder, InformationLibrary } from './types'
 
 export class AuthorizationError extends Error {}
 
@@ -23,6 +24,9 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
 
   if (!response.ok) {
     if (response.status === 401) throw new AuthorizationError('Telegram authorization expired or was rejected. Close and reopen the Mini App from your bot’s menu button.')
+    if (response.status === 503 && path.startsWith('/important-info')) {
+      throw new Error('Important info is unavailable. Check that the backend has a storage key configured.')
+    }
     const text = await response.text()
     let message = text || `API request failed (${response.status}).`
     try {
@@ -42,6 +46,13 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
 }
 
 export const api = {
+  listInformation: (signal?: AbortSignal) => request<InformationLibrary>('/important-info', 'GET', undefined, signal),
+  createInformationFolder: (name: string, parent_id: number | null) => request<InformationFolder>('/important-info/folders', 'POST', { name, parent_id }),
+  renameInformationFolder: (id: number, name: string) => request<InformationFolder>(`/important-info/folders/${id}`, 'PUT', { name }),
+  deleteInformationFolder: (id: number) => request<void>(`/important-info/folders/${id}`, 'DELETE'),
+  readInformationValue: (id: number, signal: AbortSignal) => request<{ value: string }>(`/important-info/entries/${id}`, 'GET', undefined, signal),
+  saveInformationEntry: (input: InformationEntryInput, id?: number) => request<InformationEntry>(id === undefined ? '/important-info/entries' : `/important-info/entries/${id}`, id === undefined ? 'POST' : 'PUT', input),
+  deleteInformationEntry: (id: number) => request<void>(`/important-info/entries/${id}`, 'DELETE'),
   moveDailyTask: (id: string, date: string) => request<{ date: string, timezone: string }>('/daily-tasks/move', 'POST', { id, date, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   listReminders: (signal?: AbortSignal) => request<ReminderTask[]>('/reminder-tasks', 'GET', undefined, signal),
   listChecklists: (signal?: AbortSignal) => request<Checklist[]>('/checklists', 'GET', undefined, signal),

@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use backend::{
-    api::{AppState, router},
+    api::{AppState, router, router_with_information},
     auth::TelegramAuth,
     dao::{PgCategoryDao, PgTaskDao, PgUserDao},
     db::{MIGRATOR, connect_and_migrate},
     domain::User,
-    service::{CategoryService, MessageSender, NotificationError, TaskService},
+    service::{
+        CategoryService, MessageSender, NotificationError, TaskService,
+        information::InformationCipher,
+    },
 };
 use sqlx::PgPool;
 use testcontainers::{
@@ -153,6 +156,17 @@ impl TestDb {
             pool: self.pool.clone(),
             auth: TelegramAuth::new(BOT_TOKEN),
         })
+    }
+
+    pub fn app_with_information(&self) -> axum::Router {
+        router_with_information(
+            AppState {
+                notifications: Arc::new(TestSender),
+                pool: self.pool.clone(),
+                auth: TelegramAuth::new(BOT_TOKEN),
+            },
+            Some(InformationCipher::from_hex(&"71".repeat(32)).unwrap()),
+        )
     }
 }
 

@@ -14,6 +14,12 @@ standalone browser.
 
 ## Current functionality
 
+- **Important info** is a separate tab with expandable categories and subcategories.
+  Entries can be created, edited, moved between folders, and deleted. Search
+  matches folder names and entry titles. Values are fetched only when an entry
+  opens; they are kept out of browser storage, task views, and Telegram messages.
+  The backend needs `IMPORTANT_INFO_KEY` to enable the feature.
+
 - Tasks of the day has **Move to another day** controls for unfinished ordinary
   tasks, selected task groups, individual steps, and reminders. A MUI menu offers
   Tomorrow or Select date; a native date field inside a MUI dialog restricts dates
@@ -152,7 +158,7 @@ standalone browser.
   Archive checkboxes are disabled; Restore preserves progress so steps can be reopened.
 - Backend remains authoritative for validation, relationships, and persistence.
   Nonempty category deletion produces a conflict; tasks are not cascade-deleted.
-- Subcategories and implementation plans do not exist yet.
+- Task subcategories and implementation plans do not exist yet.
 - Telegram bridge initialization, theme support, and Mini App authorization are
   present. Each API request sends raw signed `initData`; the backend verifies it
   and scopes data to that user. Browser launches without initData show sign-in
@@ -181,6 +187,7 @@ standalone browser.
 | `src/components/ScheduledTasks.tsx`, `ScheduledDaily.tsx` | Recurring-template forms/list and independent daily-occurrence progress. |
 | `src/components/ReminderTasks.tsx`, `src/reminders.ts` | One-time reminder forms/list, daily rows, saved-zone date formatting and expiry normalization. |
 | `src/components/Checklists.tsx` | Checklist library, attaching/detaching a list, and reminder checkboxes. |
+| `src/components/ImportantInfo.tsx`, `InformationDialog.tsx` | Important info hierarchy and on-demand entry and folder dialogs. |
 | `src/telegram.ts` | Optional, isolated Telegram SDK bridge. |
 | `src/theme.tsx` | Material UI palette, typography, defaults, CssBaseline, and live Telegram/OS theme support. |
 | `src/App.test.tsx`, `src/test/` | Component-level behavior tests and shared setup. |
