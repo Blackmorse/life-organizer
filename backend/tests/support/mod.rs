@@ -44,12 +44,6 @@ pub async fn generate_at(db: &TestDb, value: &str) {
     .unwrap();
 }
 
-pub async fn backlog_at(db: &TestDb, value: &str) {
-    backend::dao::maintenance::prepare_backlog_at(&db.pool, timestamp(db, value).await)
-        .await
-        .unwrap();
-}
-
 pub async fn scheduled_at(db: &TestDb, value: &str) {
     backend::dao::maintenance::prepare_scheduled_at(&db.pool, timestamp(db, value).await)
         .await

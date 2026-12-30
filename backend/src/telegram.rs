@@ -181,55 +181,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn morning_offer_attaches_choices_and_polls_private_callbacks() {
+    async fn polls_and_acknowledges_private_callbacks() {
         use crate::morning::MorningBot;
         let bot = FakeBot::new(vec![
-            (StatusCode::OK, json!({"ok":true})),
-            (StatusCode::OK, json!({"ok":true})),
             (StatusCode::OK, json!({"ok":true,"result":[
-                {"update_id":9,"callback_query":{"id":"cb","from":{"id":123},"message":{"chat":{"id":123,"type":"private"}},"data":"morning:42:yes"}},
-                {"update_id":10,"callback_query":{"id":"group","from":{"id":123},"message":{"chat":{"id":-1,"type":"group"}},"data":"morning:42:no"}},
+                {"update_id":9,"callback_query":{"id":"cb","from":{"id":123},"message":{"chat":{"id":123,"type":"private"}},"data":"/today"}},
+                {"update_id":10,"callback_query":{"id":"group","from":{"id":123},"message":{"chat":{"id":-1,"type":"group"}},"data":"/today"}},
                 {"update_id":11,"message":{"chat":{"id":123,"type":"private"},"from":{"id":123},"text":"unrelated"}}
             ]})),
             (StatusCode::OK, json!({"ok":true})),
         ]).await;
-        bot.sender
-            .offer(
-                123,
-                42,
-                &["<b>First</b>".into(), "<b>Last</b>\nAdd these?".into()],
-            )
-            .await
-            .unwrap();
         let updates = bot.sender.updates(9).await.unwrap();
         assert_eq!(updates.len(), 3);
         assert_eq!(updates[0].id, 9);
         let callback = updates[0].callback.as_ref().unwrap();
         assert_eq!(callback.sender, 123);
         assert_eq!(callback.private_chat, Some(123));
-        assert_eq!(callback.data, "morning:42:yes");
+        assert_eq!(callback.data, "/today");
         assert_eq!(updates[1].callback.as_ref().unwrap().private_chat, None);
         assert!(updates[2].callback.is_none());
-        bot.sender.answer("cb", "Added").await.unwrap();
+        bot.sender.answer("cb", "Showing tasks").await.unwrap();
         let requests = bot.state.requests.lock().unwrap();
         assert_eq!(
             requests[0],
-            json!({"chat_id":123,"text":"<b>First</b>","parse_mode":"HTML"})
-        );
-        assert_eq!(
-            requests[1],
-            json!({"chat_id":123,"text":"<b>Last</b>\nAdd these?","parse_mode":"HTML","reply_markup":{"inline_keyboard":[[
-                {"text":"Yes","callback_data":"morning:42:yes"},
-                {"text":"No","callback_data":"morning:42:no"}
-            ]]}})
-        );
-        assert_eq!(
-            requests[2],
             json!({"offset":9,"timeout":0,"allowed_updates":["callback_query","message"]})
         );
         assert_eq!(
-            requests[3],
-            json!({"callback_query_id":"cb","text":"Added"})
+            requests[1],
+            json!({"callback_query_id":"cb","text":"Showing tasks"})
         );
     }
 
@@ -274,7 +253,6 @@ mod tests {
                 "scope":{"type":"all_private_chats"},
                 "commands":[
                     {"command":"today","description":"Show current Tasks of the day"},
-                    {"command":"morning","description":"Resend unanswered morning offer"},
                     {"command":"remind","description":"Show unfinished tasks outside today's list"},
                     {"command":"help","description":"Show available commands"},
                     {"command":"start","description":"Get started with Scheduler"}

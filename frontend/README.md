@@ -7,27 +7,21 @@ React + TypeScript + Vite + Material UI app for the Rust backend in `../backend`
 - Browse an expandable category/task hierarchy, with per-category counts.
 - Use one calendar button beside an active task or subtask to open **Add for today**,
   **Add for tomorrow**, or **Select date**. Today and tomorrow options become removal
-  actions when already selected. Select date opens a future-date picker; the bot
-  offers unfinished work at **8:00 AM on that date** in your saved device timezone.
-  Choosing a new future date replaces that item's previous future plan. A parent with
-  subtasks selects all its current steps; today and tomorrow selections are
-  independent and survive reloads. Tomorrow means the next calendar date in your
-  saved device timezone, including when planning before 2:00 AM. At tomorrow's
-  **8:00 AM**, the bot includes unfinished planned work in its usual **Yes/No**
-  plan offer alongside carryover, scheduled tasks, and reminders. Planned-only
-  mornings get an offer too. **Yes** adds eligible work to today's list without
-  duplicates; **No** skips it. Completed/deleted work is excluded. Reopen or
-  **Refresh** to load accepted picks. Future highlights clear at the target day's
-  **2:00 AM**, when picks enter morning-offer storage. Backend must be running;
-  restart catches up still-valid offers. Restart to apply `0014_tomorrow_tasks.sql`.
+  actions when already selected. Select date opens a future-date picker. Eligible
+  planned work joins **Tasks of the day** automatically at **8:00 AM** on that
+  date in your saved device timezone. Choosing a new date replaces that item's
+  previous future plan. A parent with subtasks selects all its current steps;
+  today and tomorrow selections are independent and survive reloads. Tomorrow
+  means the next calendar date, including when planning before 2:00 AM. Future
+  highlights clear at the target day's **2:00 AM** handoff. Reopen or **Refresh**
+  to load the updated daily list.
 - **Reminder tasks** manages one-time tasks with a required date and optional time,
   without category or urgency. Leave **Time (optional)** blank for work to do anytime
   during that day; lists and bot messages show **All day**. Enter date/time in your device timezone; reminders retain
   that saved timezone. At **8:00 AM on the preceding calendar date**, the bot lists
-  tomorrow's reminders with their times or **All day**. At **8:00 AM on the event date**, it offers
-  to include them in **Tasks of the day** alongside other morning suggestions.
-  **Yes** adds today's reminders; **No** leaves them out. Tomorrow's notice is
-  informational only. Messages also send when no other work is due. No additional
+  tomorrow's reminders with their times or **All day**. At **8:00 AM on the event
+  date**, eligible reminders join **Tasks of the day** automatically. Tomorrow's
+  notice is informational and can arrive when no work is due. No additional
   alert is sent at the event time. Unfinished timed reminders alert **one hour before**;
   all-day reminders alert at **21:00, 23:00, and 23:55** in their saved timezone,
   even if not added to Tasks of the day. Dates follow calendar days even for events before
@@ -36,23 +30,18 @@ React + TypeScript + Vite + Material UI app for the Rust backend in `../backend`
   Daily picks expire at **2:00 AM the next calendar day** without deleting reminders
   or progress. Reminders never repeat or carry over. Unfinished past reminders remain
   in their tab; completed reminders are deleted at 2:00 AM after their due date.
-  Until then they can be reopened. Rescheduling or changing time mode clears daily selection
-  and invalidates old buttons; completion stays saved. The backend must be running;
-  it catches up still-valid morning groups after downtime. Reminders created after
-  their morning group was sent/answered do not join that offer. Restart backend to
-  apply migrations, including `0019_reminder_optional_time.sql`; existing timed
-  reminders retain their times. The open app refreshes accepted work every 30 seconds
-  and on focus, or use **Refresh**.
+  Until then they can be reopened. Rescheduling or changing time mode clears daily
+  selection and preserves progress. Use **Add to today** for a due reminder when
+  morning setup has already run. The open app refreshes every 30 seconds and on
+  focus, or use **Refresh**.
 - **Scheduled tasks** manages recurring tasks without categories. Create a
   description, choose at least one weekday (e.g. Monday, Wednesday, Friday),
   and save the schedule. Select all seven days for daily repetition. Device
   timezone is prefilled; schedules keep that saved IANA timezone. Optional
   ordered subtasks are supported; scheduled tasks have no urgency.
-  On due days, the bot offers a fresh unchecked occurrence at **8:00 AM** in the
-  schedule timezone. Press **Yes** to add it to **Tasks of the day**, marked
-  **Scheduled**, or **No** to skip. Nothing is added automatically. Scheduled-only
-  days get an offer too; work sharing the same timezone/day joins the carryover offer.
-  Complete or skip an accepted occurrence without stopping future repeats.
+  On due days, a fresh unchecked occurrence joins **Tasks of the day** at
+  **8:00 AM** in the saved timezone. Use **Add to today** for manual selection.
+  Complete or skip a selected occurrence without stopping future repeats.
   Open the daily occurrence to track/edit its subtasks; completing every step
   completes today's occurrence only. Schedule edits affect future occurrences;
   deleting a schedule removes its occurrences too. No category is needed.
@@ -61,12 +50,8 @@ React + TypeScript + Vite + Material UI app for the Rust backend in `../backend`
   is closed and catches up today's work after downtime, without adding missed days.
   The open app reloads scheduled occurrences every 30 seconds and on focus,
   clearing expired rows at rollover even if the network is unavailable.
-  Only accepted scheduled occurrences join finalized Telegram summaries and progress
-  updates. Expired occurrences never carry over; future due days get fresh offers.
-  Schedules created after an offer was sent or answered wait for their next due day.
-  Restart the backend to apply migration `0011_scheduled_morning_offers.sql`
-  automatically. Existing daily occurrences and progress stay visible; new days
-  require accepting the offer. Reopen or **Refresh** to load accepted work.
+  Selected occurrences appear in Telegram summaries. Expired occurrences never
+  carry over; each due day starts with a fresh occurrence.
 - Use the calendar menu beside active tasks or subtasks to add/remove daily picks.
   Adding a task with subtasks selects **all its current subtasks** instead of the
   parent, preserving completed flags. The parent's Today option fills a partial
@@ -79,16 +64,16 @@ React + TypeScript + Vite + Material UI app for the Rust backend in `../backend`
   your device timezone, preserving tasks and progress. Picks persist across reloads
   and expire even while the app is closed. Timezone is captured when adding each
   pick; later timezone changes do not move existing expiry times.
-- At **8:00 AM** in that saved device timezone, the bot offers unfinished work
-  from your previous daily list. Press **Yes** to add it to today's list, or **No**
-  to skip. Completed/deleted work is excluded, and existing picks are not duplicated.
-  Offers expire at the next **2:00 AM**. Reopen or **Refresh** the app to see restored
-  picks. The backend must be running; after downtime, still-valid offers are sent.
+- At **8:00 AM** in the saved timezone, eligible unfinished work from the previous
+  list rolls into today's list automatically. The bot sends the current daily
+  list, with reminder notes when applicable. The rest of the backlog is available
+  through **`/remind`**. After downtime, the backend catches up still-valid morning
+  work until the next local **2:00 AM**.
 - In **Tasks of the day**, press **Finalize tasks** to receive the current list
   from your bot in Telegram. The HTML message groups work under bold **📁 category**
   headings, with indented bold task names and subtasks indented one level deeper.
   Category-free scheduled work uses **🔁 Scheduled**, with its occurrence subtasks.
-  Morning offers use the same hierarchy. 🔹 marks unfinished picks; ✅ marks completed
+  Morning summaries use the same hierarchy. 🔹 marks unfinished picks; ✅ marks completed
   picks. 📋 marks context-only parent names above selected steps. Search does not limit what is
   sent. Your list stays editable; pressing Finalize again sends an updated list.
   Marking or unmarking daily work automatically sends a fresh summary after progress
@@ -97,7 +82,7 @@ React + TypeScript + Vite + Material UI app for the Rust backend in `../backend`
   Long lists arrive as multiple messages. Delivery failures leave picks intact;
   if delivery is uncertain, check the bot chat before retrying to avoid duplicates.
 - Send **`/today`** in the bot's private chat to receive your current daily list
-  again, including accepted scheduled tasks and saved progress. **`/start`** and
+  again, including selected scheduled tasks and saved progress. **`/start`** and
   **`/help`** explain available commands. The backend registers these in Telegram's
   command suggestions when it starts; restart the backend to enable the commands.
 - Complete tasks from expanded details to move them out of the **Active** tab

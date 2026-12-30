@@ -1,10 +1,7 @@
 mod support;
 
 use backend::{
-    dao::{
-        DailyDao, PgDailyDao, PgReminderDao, PgUserDao,
-        morning::{Decision, MorningStore},
-    },
+    dao::{DailyDao, PgDailyDao, PgReminderDao, PgUserDao, morning::MorningStore},
     domain::ReminderTaskInput,
     morning::{BotUpdate, MorningBot, MorningWorker},
     service::{MessageSender, NotificationError, ReminderService},
@@ -299,36 +296,18 @@ async fn reminder_crud_validation_ownership_and_exact_instant() {
 }
 
 #[tokio::test]
-async fn tomorrow_notice_never_selects_and_today_acceptance_is_owned_atomic_and_idempotent() {
+async fn tomorrow_notice_never_selects_and_today_is_added_once() {
     let db = TestDb::new().await;
     let svc = service(&db, db.user.id);
     let today = svc.save(None, input(&db, 0).await).await.unwrap();
     let tomorrow = svc.save(None, input(&db, 1).await).await.unwrap();
-    let id = prepare_today(&db).await;
+    prepare_today(&db).await;
     let store = MorningStore::new(db.pool.clone());
-    let offer = store.claim().await.unwrap().unwrap();
-    assert_eq!(offer.items.len(), 1);
-    assert_eq!(offer.tomorrow.len(), 1);
-    assert!(offer.items[0].task.contains("15:30 (UTC)"));
-    assert!(
-        PgDailyDao::new(db.pool.clone(), db.user.id)
-            .summary()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID + 1, true).await.unwrap(),
-        Decision::Unavailable
-    );
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(1)
-    );
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
+    let report = store.claim().await.unwrap().unwrap();
+    assert_eq!(report.recipient, TELEGRAM_ID);
+    assert_eq!(report.tomorrow.len(), 1);
+    assert_eq!(report.tomorrow[0].task_id, tomorrow.id);
+    store.sent(&report.groups).await.unwrap();
     let all = svc.list().await.unwrap();
     assert!(
         all.iter()
@@ -368,20 +347,17 @@ async fn stale_deleted_completed_and_late_reminders_do_not_get_selected() {
     let changed = svc.save(None, input(&db, 0).await).await.unwrap();
     let deleted = svc.save(None, input(&db, 0).await).await.unwrap();
     let completed = svc.save(None, input(&db, 0).await).await.unwrap();
-    let id = prepare_today(&db).await;
+    prepare_today(&db).await;
     let store = MorningStore::new(db.pool.clone());
-    store.sent(id).await.unwrap();
     svc.save(Some(changed.id), input(&db, 2).await)
         .await
         .unwrap();
     svc.delete(deleted.id).await.unwrap();
     svc.complete(completed.id, true).await.unwrap();
+    let report = store.claim().await.unwrap().unwrap();
+    store.sent(&report.groups).await.unwrap();
     let late = svc.save(None, input(&db, 0).await).await.unwrap();
     store.sweep().await.unwrap();
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(0)
-    );
     assert!(
         svc.list()
             .await
@@ -400,28 +376,17 @@ async fn stale_deleted_completed_and_late_reminders_do_not_get_selected() {
 }
 
 #[tokio::test]
-async fn declining_and_expiry_preserve_reminders_without_carryover_or_missed_day_backfill() {
+async fn expiry_preserve_reminders_without_carryover_or_missed_day_backfill() {
     let db = TestDb::new().await;
     let svc = service(&db, db.user.id);
     let task = svc.save(None, input(&db, 0).await).await.unwrap();
-    let id = prepare_today(&db).await;
+    prepare_today(&db).await;
     let store = MorningStore::new(db.pool.clone());
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, false).await.unwrap(),
-        Decision::Declined
-    );
-    assert_eq!(svc.list().await.unwrap()[0].expires_at, None);
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
-
-    // Model an unanswered expired prompt; the callback cannot add it afterward.
-    sqlx::query("UPDATE morning_offers SET state='sent', valid_until=statement_timestamp()-interval '1 second'").execute(&db.pool).await.unwrap();
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
+    sqlx::query("UPDATE morning_offers SET valid_until=statement_timestamp()-interval '1 second'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(store.claim().await.unwrap().is_none());
     sqlx::query("UPDATE reminder_tasks SET selected_until=statement_timestamp()-interval '1 second', completed=true WHERE id=$1")
         .bind(task.id).execute(&db.pool).await.unwrap();
     assert!(
@@ -488,25 +453,18 @@ async fn mixed_morning_offer_and_summary_keep_namespaces_separate_and_rescheduli
         .deliver_due()
         .await
         .unwrap();
-    let prompts = bot.offers.lock().unwrap().clone();
+    let prompts = bot.messages.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1);
-    let text = prompts[0].concat();
+    let text = &prompts[0];
     for part in [
         "tomorrow",
         "Ordinary task",
         "Recurring task",
         "15:30 (UTC)",
-        "Add these tasks",
+        "Progress today: 0/3 tasks completed",
     ] {
         assert!(text.contains(part), "missing {part}");
     }
-    assert_eq!(
-        MorningStore::new(db.pool.clone())
-            .decide(offer, TELEGRAM_ID, true)
-            .await
-            .unwrap(),
-        Decision::Accepted(3)
-    );
     let messages = DailyService::new(Arc::new(PgDailyDao::new(db.pool.clone(), db.user.id)))
         .current_messages()
         .await
@@ -759,42 +717,16 @@ async fn missed_reminder_note_shares_one_morning_message_without_restoring_yeste
         let bot = Arc::new(Bot::default());
         let worker = MorningWorker::new(db.pool.clone(), bot.clone());
         worker.deliver_due().await.unwrap();
-        let offers = bot.offers.lock().unwrap().clone();
-        assert_eq!(offers.len(), usize::from(with_today));
-        let text = if with_today {
-            assert_eq!(
-                offers[0].len(),
-                1,
-                "Short morning sections must share one message"
-            );
-            offers[0].concat()
-        } else {
-            bot.messages.lock().unwrap().concat()
-        };
+        let messages = bot.messages.lock().unwrap().clone();
+        assert_eq!(messages.len(), 1);
+        let text = &messages[0];
         assert!(text.contains("Note: you haven't completed these reminder tasks from yesterday"));
         assert!(text.contains("Missed &lt;&amp;&gt;"));
         assert!(!text.contains("Already done"));
         assert!(!text.contains("Older missed work"));
         assert!(text.contains("These reminders are not added to today's list."));
-        assert_eq!(text.contains("Add these tasks"), with_today);
-        if with_today {
-            assert!(
-                text.find("Add these tasks").unwrap()
-                    > text.find("Note: you haven't completed").unwrap()
-            );
-            assert!(text.ends_with("Use /morning to show this offer again."));
-            let id: i64 = sqlx::query_scalar("SELECT id FROM morning_offers WHERE state='sent'")
-                .fetch_one(&db.pool)
-                .await
-                .unwrap();
-            assert_eq!(
-                MorningStore::new(db.pool.clone())
-                    .decide(id, TELEGRAM_ID, true)
-                    .await
-                    .unwrap(),
-                Decision::Accepted(1)
-            );
-        }
+        assert!(!text.contains("Add these tasks"));
+        assert_eq!(text.contains("Tasks for today are ready!"), with_today);
         let reminders = service(&db, db.user.id).list().await.unwrap();
         assert!(
             reminders
@@ -811,10 +743,7 @@ async fn missed_reminder_note_shares_one_morning_message_without_restoring_yeste
         assert_eq!(daily.len(), usize::from(with_today));
         assert!(daily.iter().all(|r| r.task.contains("Today's appointment")));
         worker.deliver_due().await.unwrap();
-        assert_eq!(*bot.offers.lock().unwrap(), offers);
-        if !with_today {
-            assert_eq!(bot.messages.lock().unwrap().concat(), text);
-        }
+        assert_eq!(*bot.messages.lock().unwrap(), messages);
     }
 }
 
@@ -844,18 +773,12 @@ async fn missed_notes_recheck_completion_deletion_rescheduling_and_ownership() {
         .unwrap();
     let offer = store.claim().await.unwrap().unwrap();
     assert!(offer.yesterday.is_empty());
-    assert!(offer.items.is_empty());
     assert!(offer.tomorrow.is_empty());
-    assert_eq!(
-        store.decide(offer.id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(0)
-    );
 }
 
 #[derive(Default)]
 struct Bot {
     messages: Mutex<Vec<String>>,
-    offers: Mutex<Vec<Vec<String>>>,
 }
 #[async_trait::async_trait]
 impl MessageSender for Bot {
@@ -867,10 +790,6 @@ impl MessageSender for Bot {
 #[async_trait::async_trait]
 impl MorningBot for Bot {
     async fn configure_commands(&self) -> Result<(), NotificationError> {
-        Ok(())
-    }
-    async fn offer(&self, _: i64, _: i64, messages: &[String]) -> Result<(), NotificationError> {
-        self.offers.lock().unwrap().push(messages.to_vec());
         Ok(())
     }
     async fn updates(&self, _: i64) -> Result<Vec<BotUpdate>, NotificationError> {
@@ -897,7 +816,6 @@ async fn tomorrow_only_delivery_has_no_yes_no_prompt_and_is_not_repeated() {
     assert!(messages.contains("Dentist &lt;&amp;&gt;"));
     assert!(messages.contains("15:30 (UTC)"));
     assert!(!messages.contains("Add these tasks"));
-    assert!(bot.offers.lock().unwrap().is_empty());
     worker.deliver_due().await.unwrap();
     assert_eq!(bot.messages.lock().unwrap().concat(), messages);
 }
@@ -1032,18 +950,17 @@ async fn all_day_reminders_share_morning_and_daily_flows_without_displaying_a_ti
     sqlx::query("UPDATE morning_offers SET valid_until=(current_date + 1 + time '02:00') AT TIME ZONE 'UTC' WHERE id=$1")
         .bind(offer_id).execute(&db.pool).await.unwrap();
     let store = MorningStore::new(db.pool.clone());
-    let offers = store.unanswered(TELEGRAM_ID).await.unwrap();
-    let offer = offers.iter().find(|o| o.id == offer_id).unwrap();
-    for items in [&offer.items, &offer.tomorrow, &offer.yesterday] {
+    let report = store.claim().await.unwrap().unwrap();
+    let daily = PgDailyDao::new(db.pool.clone(), db.user.id)
+        .summary()
+        .await
+        .unwrap();
+    for items in [&daily, &report.tomorrow, &report.yesterday] {
         assert_eq!(items.len(), 1);
         assert!(items[0].task.contains("(All day) (UTC)"));
         assert!(!items[0].task.contains("15:30"));
         assert!(!items[0].task.contains("00:00"));
     }
-    assert_eq!(
-        store.decide(offer_id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(1)
-    );
     let selected = svc
         .list()
         .await
@@ -1079,12 +996,12 @@ async fn all_day_reminders_share_morning_and_daily_flows_without_displaying_a_ti
 }
 
 #[tokio::test]
-async fn changing_only_time_mode_invalidates_selection_and_old_morning_buttons() {
+async fn changing_only_time_mode_invalidates_selection_and_stale_morning_links() {
     let db = TestDb::new().await;
     let svc = service(&db, db.user.id);
     let mut value = input(&db, 0).await;
     let saved = svc.save(None, value.clone()).await.unwrap();
-    let offer = prepare_today(&db).await;
+    prepare_today(&db).await;
     let selected = svc.select_today(saved.id).await.unwrap();
     assert!(selected.expires_at.is_some());
     value.description = "Renamed reminder".into();
@@ -1100,16 +1017,9 @@ async fn changing_only_time_mode_invalidates_selection_and_old_morning_buttons()
     assert!(changed.details.all_day);
     assert_eq!(changed.expires_at, None);
     let store = MorningStore::new(db.pool.clone());
-    assert!(
-        store.unanswered(TELEGRAM_ID).await.unwrap()[0]
-            .items
-            .is_empty()
-    );
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(0)
-    );
-    // Manual selection remains available after the old offer was answered.
+    store.claim().await.unwrap().unwrap();
+    assert_eq!(svc.list().await.unwrap()[0].expires_at, None);
+    // Manual selection still works after the stale morning link was processed.
     assert!(
         svc.select_today(saved.id)
             .await

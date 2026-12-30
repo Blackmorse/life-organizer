@@ -33,7 +33,7 @@ export function MoveDailyButton({ id, label, disabled, onMove, timezone = Intl.D
       <DialogTitle>Move to another day</DialogTitle>
       <DialogContent>
         {failed && <Alert severity="error" sx={{ mb: 2 }}>Could not move this task. Your selected date is kept. Retry, or cancel to review the workspace error.</Alert>}
-        <DialogContentText sx={{ mb: 2 }}>{label}. {reminder ? 'Reschedules this reminder, keeping its local time.' : 'Removes selected work from today, preserving progress.'} The bot will offer it at 08:00 on the chosen date ({timezone}).</DialogContentText>
+        <DialogContentText sx={{ mb: 2 }}>{label}. {reminder ? 'Reschedules this reminder, keeping its local time.' : 'Removes selected work from today, preserving progress.'} It'll be added to Tasks of the day at 08:00 on the chosen date ({timezone}).</DialogContentText>
         <TextField label="Target date" type="date" fullWidth required value={date} disabled={disabled || pending} onChange={(event) => setDate(event.target.value)} slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: minimum, max: '9998-12-31' } }} />
       </DialogContent>
       <DialogActions>

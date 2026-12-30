@@ -3,10 +3,7 @@ mod support;
 use async_trait::async_trait;
 use backend::{
     bot_commands::BotMessage,
-    dao::{
-        CategoryDao, DailyDao, PgDailyDao, TaskDao,
-        morning::{Decision, MorningStore},
-    },
+    dao::{CategoryDao, DailyDao, PgDailyDao, TaskDao, morning::MorningStore},
     domain::{Subtask, TaskUrgency},
     morning::{BotCallback, BotUpdate, MorningBot, MorningWorker},
     service::{MessageSender, NotificationError},
@@ -71,32 +68,22 @@ async fn tomorrow_joins_carryover_once_and_accepts_live_owned_steps() {
     steps[0].description = "Renamed".into();
     steps[1].completed = true;
     db.tasks().replace_subtasks(id, &steps).await.unwrap();
-    let offer_id = due(&db).await;
-    let offer = store.claim().await.unwrap().unwrap();
-    assert_eq!(offer.items.len(), 2);
+    due(&db).await;
+    let report = store.claim().await.unwrap().unwrap();
+    let items = daily(&db).summary().await.unwrap();
+    assert_eq!(items.len(), 2);
     assert!(
-        offer
-            .items
+        items
             .iter()
             .any(|item| item.subtask.as_deref() == Some("Renamed"))
     );
-    assert_eq!(
-        store.decide(offer_id, TELEGRAM_ID + 1, true).await.unwrap(),
-        Decision::Unavailable
-    );
-    assert_eq!(
-        store.decide(offer_id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(2)
-    );
     assert_eq!(daily(&db).list().await.unwrap().len(), 2);
-    assert_eq!(
-        store.decide(offer_id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
+    store.sent(&report.groups).await.unwrap();
+    assert!(store.claim().await.unwrap().is_none());
 }
 
 #[tokio::test]
-async fn tomorrow_removal_decline_and_expired_days_do_not_select_work() {
+async fn tomorrow_removal_and_expired_days_do_not_select_work() {
     let db = TestDb::new().await;
     let id = task(&db, "Planned").await;
     let tomorrow = PgDailyDao::tomorrow(db.pool.clone(), db.user.id);
@@ -108,19 +95,7 @@ async fn tomorrow_removal_decline_and_expired_days_do_not_select_work() {
         .unwrap();
     assert_eq!(count, 0);
     tomorrow.select(id, None, "UTC").await.unwrap();
-    sqlx::query("UPDATE tomorrow_tasks SET expires_at=statement_timestamp() - interval '1 minute'")
-        .execute(&db.pool)
-        .await
-        .unwrap();
     let store = MorningStore::new(db.pool.clone());
-    store.sweep().await.unwrap();
-    let offer = due(&db).await;
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, false).await.unwrap(),
-        Decision::Declined
-    );
-    assert!(daily(&db).list().await.unwrap().is_empty());
-    tomorrow.select(id, None, "UTC").await.unwrap();
     sqlx::query("UPDATE tomorrow_tasks SET expires_at=statement_timestamp() - interval '3 days'")
         .execute(&db.pool)
         .await
@@ -254,18 +229,23 @@ async fn expiry_preserves_unfinished_picks_even_with_lazy_cleanup_and_new_select
     due(&db).await;
     let offer = store.claim().await.unwrap().unwrap();
     assert_eq!(offer.recipient, TELEGRAM_ID);
-    assert_eq!(offer.items.len(), 2);
-    assert_eq!(offer.items[0].task, "Build <app>");
-    assert_eq!(offer.items[1].subtask.as_deref(), Some("Design"));
+    let items = picks.summary().await.unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0].task, "Build <app>");
+    assert!(
+        items
+            .iter()
+            .any(|item| item.subtask.as_deref() == Some("Design"))
+    );
     assert!(store.claim().await.unwrap().is_none());
 }
 
 #[tokio::test]
-async fn yes_revalidates_live_work_preserves_new_picks_and_is_user_scoped_and_idempotent() {
+async fn automatic_selection_revalidates_live_work_and_preserves_new_picks() {
     let db = TestDb::new().await;
     let id = task(&db, "Build").await;
-    let removed = task(&db, "Delete before Yes").await;
-    let archived = task(&db, "Complete before Yes").await;
+    let removed = task(&db, "Delete before morning").await;
+    let archived = task(&db, "Complete before morning").await;
     let picks = daily(&db);
     db.tasks()
         .replace_subtasks(
@@ -287,11 +267,7 @@ async fn yes_revalidates_live_work_preserves_new_picks_and_is_user_scoped_and_id
     expire(&db).await;
     let store = MorningStore::new(db.pool.clone());
     store.sweep().await.unwrap();
-    let offer = due(&db).await;
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID + 1, true).await.unwrap(),
-        Decision::Unavailable
-    );
+    due(&db).await;
     db.tasks().delete(removed).await.unwrap();
     db.tasks().set_completed(archived, true).await.unwrap();
     let mut steps = db.tasks().get(id).await.unwrap().unwrap().subtasks;
@@ -303,10 +279,7 @@ async fn yes_revalidates_live_work_preserves_new_picks_and_is_user_scoped_and_id
     // A pick already added today must keep its own expiry/timezone.
     picks.select(id, Some(1), "Europe/London").await.unwrap();
     let existing = picks.list().await.unwrap()[0].expires_at;
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(1)
-    );
+    store.claim().await.unwrap().unwrap();
     let active = picks.list().await.unwrap();
     assert_eq!(active.len(), 2);
     assert_eq!(
@@ -337,18 +310,10 @@ async fn yes_revalidates_live_work_preserves_new_picks_and_is_user_scoped_and_id
             support::clock(&db).await
         )
     );
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, false).await.unwrap(),
-        Decision::Unavailable
-    );
 }
 
 #[tokio::test]
-async fn no_and_expired_offers_never_add_work_and_old_backlogs_do_not_prompt() {
+async fn expired_morning_groups_never_restore_work() {
     let db = TestDb::new().await;
     let id = task(&db, "Build").await;
     let picks = daily(&db);
@@ -357,20 +322,14 @@ async fn no_and_expired_offers_never_add_work_and_old_backlogs_do_not_prompt() {
     let store = MorningStore::new(db.pool.clone());
     store.sweep().await.unwrap();
     let offer = due(&db).await;
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, false).await.unwrap(),
-        Decision::Declined
-    );
     assert!(picks.list().await.unwrap().is_empty());
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
-    sqlx::query("UPDATE morning_offers SET state = 'sent', valid_until = statement_timestamp() - interval '1 second'").execute(&db.pool).await.unwrap();
-    assert_eq!(
-        store.decide(offer, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
+    sqlx::query(
+        "UPDATE morning_offers SET valid_until = statement_timestamp() - interval '1 second'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(store.claim().await.unwrap().is_none());
     store.sweep().await.unwrap();
     let state: String = sqlx::query_scalar("SELECT state FROM morning_offers WHERE id=$1")
         .bind(offer)
@@ -384,8 +343,7 @@ async fn no_and_expired_offers_never_add_work_and_old_backlogs_do_not_prompt() {
         .await
         .unwrap();
     store.sweep().await.unwrap();
-    // Today's independent backlog reminder may exist, but old carryover must
-    // never create another carryover item or restore an expired selection.
+    // Old carryover never creates another item or restores expired work.
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM morning_offer_items")
         .fetch_one(&db.pool)
         .await
@@ -397,7 +355,6 @@ async fn no_and_expired_offers_never_add_work_and_old_backlogs_do_not_prompt() {
 struct FakeBot {
     bot_id: i64,
     messages: Mutex<Vec<(i64, Vec<String>)>>,
-    offers: Mutex<Vec<(i64, i64, Vec<String>)>>,
     updates: Mutex<Vec<BotUpdate>>,
     offsets: Mutex<Vec<i64>>,
     answers: Mutex<Vec<String>>,
@@ -426,14 +383,6 @@ impl MorningBot for FakeBot {
     async fn configure_commands(&self) -> Result<(), NotificationError> {
         Ok(())
     }
-    async fn offer(&self, user: i64, id: i64, text: &[String]) -> Result<(), NotificationError> {
-        self.offers.lock().unwrap().push((user, id, text.to_vec()));
-        if *self.fail.lock().unwrap() {
-            Err(NotificationError::DeliveryFailed)
-        } else {
-            Ok(())
-        }
-    }
     async fn updates(&self, offset: i64) -> Result<Vec<BotUpdate>, NotificationError> {
         self.offsets.lock().unwrap().push(offset);
         Ok(std::mem::take(&mut *self.updates.lock().unwrap()))
@@ -445,61 +394,57 @@ impl MorningBot for FakeBot {
 }
 
 #[tokio::test]
-async fn worker_retries_durably_and_callbacks_require_owner_private_chat_and_persist_offset() {
+async fn morning_retry_keeps_selection_and_does_not_restore_removed_work() {
     let db = TestDb::new().await;
-    let id = task(&db, "Build <&>").await;
-    daily(&db).select(id, None, "UTC").await.unwrap();
+    let keep = task(&db, "Build <&>").await;
+    let remove = task(&db, "Remove after failure").await;
+    for id in [keep, remove] {
+        daily(&db).select(id, None, "UTC").await.unwrap();
+    }
     expire(&db).await;
-    MorningStore::new(db.pool.clone()).sweep().await.unwrap();
+    let store = MorningStore::new(db.pool.clone());
+    store.sweep().await.unwrap();
     let offer = due(&db).await;
     let bot = Arc::new(FakeBot::default());
     *bot.fail.lock().unwrap() = true;
     let worker = MorningWorker::new(db.pool.clone(), bot.clone());
     assert!(worker.deliver_due().await.is_err());
+    assert_eq!(daily(&db).list().await.unwrap().len(), 2);
     worker.deliver_due().await.unwrap();
-    assert_eq!(bot.offers.lock().unwrap().len(), 1);
+    assert_eq!(bot.messages.lock().unwrap().len(), 1);
+    daily(&db).remove(remove, "").await.unwrap();
     *bot.fail.lock().unwrap() = false;
-    sqlx::query("UPDATE morning_offers SET next_attempt_at = statement_timestamp()")
+    sqlx::query("UPDATE morning_offers SET next_attempt_at=statement_timestamp()")
         .execute(&db.pool)
         .await
         .unwrap();
-    // A restarted worker sees the pending delivery and retries after its lease.
     let worker = MorningWorker::new(db.pool.clone(), bot.clone());
     worker.deliver_due().await.unwrap();
     worker.deliver_due().await.unwrap();
     {
-        let messages = bot.offers.lock().unwrap();
+        let messages = bot.messages.lock().unwrap();
         assert_eq!(messages.len(), 2);
-        assert!(messages[1].2.concat().contains("Build &lt;&amp;&gt;"));
-        assert!(messages[1].2.concat().contains("Add these tasks"));
+        let retry = messages[1].1.concat();
+        assert!(retry.contains("Build &lt;&amp;&gt;"));
+        assert!(!retry.contains("Remove after failure"));
     }
-    for (index, sender, chat) in [
-        (1, TELEGRAM_ID + 1, TELEGRAM_ID + 1),
-        (2, TELEGRAM_ID, -1),
-        (3, TELEGRAM_ID, TELEGRAM_ID),
-    ] {
-        bot.updates.lock().unwrap().push(BotUpdate {
-            id: index,
-            message: None,
-            callback: Some(BotCallback {
-                id: index.to_string(),
-                sender,
-                private_chat: Some(chat),
-                data: format!("morning:{offer}:yes"),
-            }),
-        });
-        worker.poll().await.unwrap();
-        assert_eq!(
-            daily(&db).list().await.unwrap().len(),
-            if index == 3 { 1 } else { 0 }
-        );
-    }
-    assert_eq!(*bot.offsets.lock().unwrap(), vec![0, 2, 3]);
-    MorningWorker::new(db.pool.clone(), bot.clone())
-        .poll()
-        .await
-        .unwrap();
-    assert_eq!(*bot.offsets.lock().unwrap().last().unwrap(), 4);
+    bot.updates.lock().unwrap().push(BotUpdate {
+        id: 1,
+        message: None,
+        callback: Some(BotCallback {
+            id: "old-button".into(),
+            sender: TELEGRAM_ID,
+            private_chat: Some(TELEGRAM_ID),
+            data: format!("morning:{offer}:yes"),
+        }),
+    });
+    worker.poll().await.unwrap();
+    assert_eq!(store.offset().await.unwrap(), 2);
+    assert_eq!(
+        *bot.answers.lock().unwrap(),
+        ["This button is unavailable."]
+    );
+    assert_eq!(daily(&db).list().await.unwrap()[0].task_id, keep);
 }
 
 fn command(id: i64, sender: i64, private_chat: Option<i64>, text: &str) -> BotUpdate {
@@ -513,126 +458,6 @@ fn command(id: i64, sender: i64, private_chat: Option<i64>, text: &str) -> BotUp
             text: text.into(),
         }),
     }
-}
-
-#[tokio::test]
-async fn morning_command_resends_live_unanswered_offer_and_original_buttons_stay_idempotent() {
-    let db = TestDb::new().await;
-    let id = task(&db, "Keep <&>").await;
-    let removed = task(&db, "Deleted after first message").await;
-    let completed = task(&db, "Completed after first message").await;
-    for task_id in [id, removed, completed] {
-        daily(&db).select(task_id, None, "UTC").await.unwrap();
-    }
-    expire(&db).await;
-    let store = MorningStore::new(db.pool.clone());
-    store.sweep().await.unwrap();
-    let offer_id = due(&db).await;
-    let bot = Arc::new(FakeBot::default());
-    let worker = MorningWorker::new(db.pool.clone(), bot.clone());
-    worker.deliver_due().await.unwrap();
-    db.tasks().delete(removed).await.unwrap();
-    db.tasks().set_completed(completed, true).await.unwrap();
-    bot.updates.lock().unwrap().extend([
-        command(1, TELEGRAM_ID, Some(TELEGRAM_ID), "/morning"),
-        command(1, TELEGRAM_ID, Some(TELEGRAM_ID), "/morning"),
-    ]);
-    worker.poll().await.unwrap();
-    {
-        let offers = bot.offers.lock().unwrap();
-        assert_eq!(offers.len(), 2);
-        assert_eq!(offers[1].0, TELEGRAM_ID);
-        assert_eq!(offers[1].1, offer_id);
-        assert_eq!(offers[1].2.len(), 1);
-        let text = offers[1].2.concat();
-        assert!(text.contains("Keep &lt;&amp;&gt;"));
-        assert!(!text.contains("Deleted after"));
-        assert!(!text.contains("Completed after"));
-    }
-    assert!(daily(&db).list().await.unwrap().is_empty());
-    assert_eq!(
-        store.decide(offer_id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(1)
-    );
-    assert_eq!(
-        store.decide(offer_id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
-    bot.updates
-        .lock()
-        .unwrap()
-        .push(command(2, TELEGRAM_ID, Some(TELEGRAM_ID), "/morning"));
-    worker.poll().await.unwrap();
-    assert_eq!(bot.offers.lock().unwrap().len(), 2);
-    assert!(
-        bot.messages
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, text)| text.concat().contains("No unanswered morning offer"))
-    );
-    assert_eq!(daily(&db).list().await.unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn morning_command_filters_private_owner_due_expiry_and_decision_and_can_retry_delivery() {
-    let db = TestDb::new().await;
-    let id = task(&db, "Private offer").await;
-    daily(&db).select(id, None, "UTC").await.unwrap();
-    expire(&db).await;
-    let store = MorningStore::new(db.pool.clone());
-    store.sweep().await.unwrap();
-    let offer_id = due(&db).await;
-    let bot = Arc::new(FakeBot::default());
-    let worker = MorningWorker::new(db.pool.clone(), bot.clone());
-    bot.updates.lock().unwrap().extend([
-        command(1, TELEGRAM_ID, Some(-1), "/morning"),
-        command(2, TELEGRAM_ID + 1, Some(TELEGRAM_ID + 1), "/morning"),
-        command(3, TELEGRAM_ID, Some(TELEGRAM_ID), "/morning@bot"),
-    ]);
-    worker.poll().await.unwrap();
-    assert!(bot.offers.lock().unwrap().is_empty());
-    assert_eq!(bot.messages.lock().unwrap().len(), 1);
-    let mut update_id = 4;
-    for sql in [
-        "UPDATE morning_offers SET due_at=statement_timestamp()+interval '1 hour'",
-        "UPDATE morning_offers SET due_at=statement_timestamp()-interval '1 hour', valid_until=statement_timestamp()-interval '1 second'",
-        "UPDATE morning_offers SET valid_until=statement_timestamp()+interval '1 hour', state='declined'",
-    ] {
-        sqlx::query(sql).execute(&db.pool).await.unwrap();
-        bot.updates.lock().unwrap().push(command(
-            update_id,
-            TELEGRAM_ID,
-            Some(TELEGRAM_ID),
-            "/morning",
-        ));
-        worker.poll().await.unwrap();
-        assert!(bot.offers.lock().unwrap().is_empty());
-        update_id += 1;
-    }
-    sqlx::query("UPDATE morning_offers SET state='pending'")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    *bot.fail.lock().unwrap() = true;
-    bot.updates.lock().unwrap().push(command(
-        update_id,
-        TELEGRAM_ID,
-        Some(TELEGRAM_ID),
-        "/morning",
-    ));
-    worker.poll().await.unwrap();
-    assert_eq!(store.offset().await.unwrap(), update_id + 1);
-    assert_eq!(bot.offers.lock().unwrap().len(), 1);
-    *bot.fail.lock().unwrap() = false;
-    bot.updates.lock().unwrap().extend([
-        command(update_id, TELEGRAM_ID, Some(TELEGRAM_ID), "/morning"),
-        command(update_id + 1, TELEGRAM_ID, Some(TELEGRAM_ID), "/morning"),
-    ]);
-    worker.poll().await.unwrap();
-    assert_eq!(bot.offers.lock().unwrap().len(), 2);
-    assert_eq!(bot.offers.lock().unwrap()[1].1, offer_id);
-    assert!(daily(&db).list().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1149,180 +974,85 @@ async fn remind_orders_all_ordinary_backlog_by_urgency_and_excludes_daily_and_ot
 }
 
 #[tokio::test]
-async fn backlog_follows_yes_or_no_once_and_uses_post_decision_live_tasks() {
-    for yes in [true, false] {
-        let db = TestDb::new().await;
-        let carried = task(&db, "Carry over").await;
-        task(&db, "Other unfinished work").await;
-        daily(&db).select(carried, None, "UTC").await.unwrap();
-        expire(&db).await;
-        let store = MorningStore::new(db.pool.clone());
-        store.sweep().await.unwrap();
-        let offer = due(&db).await;
-        let bot = Arc::new(FakeBot::default());
-        let worker = MorningWorker::new(db.pool.clone(), bot.clone());
-        worker.deliver_due().await.unwrap();
-        assert!(bot.messages.lock().unwrap().is_empty());
-        bot.updates.lock().unwrap().push(BotUpdate {
-            id: 1,
-            message: None,
-            callback: Some(BotCallback {
-                id: "choice".into(),
-                sender: TELEGRAM_ID,
-                private_chat: Some(TELEGRAM_ID),
-                data: format!("morning:{offer}:{}", if yes { "yes" } else { "no" }),
-            }),
-        });
-        worker.poll().await.unwrap();
-        // Callback replay and worker restart must not resend the follow-up.
-        bot.updates.lock().unwrap().push(BotUpdate {
-            id: 2,
-            message: None,
-            callback: Some(BotCallback {
-                id: "again".into(),
-                sender: TELEGRAM_ID,
-                private_chat: Some(TELEGRAM_ID),
-                data: format!("morning:{offer}:no"),
-            }),
-        });
-        MorningWorker::new(db.pool.clone(), bot.clone())
-            .poll()
-            .await
-            .unwrap();
+async fn upgrade_processes_unanswered_prompts_without_reopening_finished_mornings() {
+    let db = TestDb::new_at_version(22).await;
+    for (index, (state, backlog_ready)) in [
+        ("pending", false),
+        ("sent", false),
+        ("sent", true),
+        ("accepted", true),
+        ("declined", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = task(&db, &format!("Legacy work {index}")).await;
+        sqlx::query(
+            "WITH legacy AS (
+                INSERT INTO morning_offers(user_id,timezone,reset_at,due_at,valid_until,state,backlog_ready)
+                VALUES ($1,'UTC',statement_timestamp()-make_interval(hours => $2),
+                    statement_timestamp()-interval '1 minute',statement_timestamp()+interval '1 hour',$3,$4)
+                RETURNING id
+             )
+             INSERT INTO morning_offer_items(offer_id,task_id,subtask_id)
+             SELECT id,$5,'' FROM legacy",
+        )
+        .bind(db.user.id)
+        .bind(index as i32 + 1)
+        .bind(state)
+        .bind(backlog_ready)
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    backend::db::MIGRATOR.run(&db.pool).await.unwrap();
+    let store = MorningStore::new(db.pool.clone());
+    let report = store.claim().await.unwrap().unwrap();
+    assert_eq!(report.groups.len(), 2);
+    store.sent(&report.groups).await.unwrap();
+    assert!(store.claim().await.unwrap().is_none());
+    let summary = daily(&db).summary().await.unwrap();
+    assert_eq!(summary.len(), 2);
+    assert_eq!(summary[0].task, "Legacy work 0");
+    assert_eq!(summary[1].task, "Legacy work 1");
+}
+
+#[tokio::test]
+async fn due_timezone_groups_share_one_daily_report_without_backlog() {
+    let db = TestDb::new().await;
+    let unplanned = task(&db, "Unplanned work").await;
+    let bot = Arc::new(FakeBot::default());
+    let worker = MorningWorker::new(db.pool.clone(), bot.clone());
+    worker.deliver_due().await.unwrap();
+    assert!(bot.messages.lock().unwrap().is_empty());
+    for (zone, name) in [("UTC", "Carry UTC"), ("Etc/UTC", "Carry Etc/UTC")] {
+        let id = task(&db, name).await;
+        daily(&db).select(id, None, zone).await.unwrap();
+    }
+    expire(&db).await;
+    MorningStore::new(db.pool.clone()).sweep().await.unwrap();
+    due(&db).await;
+    worker.deliver_due().await.unwrap();
+    worker.deliver_due().await.unwrap();
+    {
         let messages = bot.messages.lock().unwrap();
         assert_eq!(messages.len(), 1);
-        let text = messages[0].1.concat();
-        assert!(text.contains("Other unfinished work"));
-        assert_eq!(text.contains("Carry over"), !yes);
+        assert_eq!(messages[0].0, TELEGRAM_ID);
+        assert_eq!(messages[0].1.len(), 1);
+        let text = &messages[0].1[0];
+        assert!(text.contains("Carry UTC"));
+        assert!(text.contains("Carry Etc/UTC"));
+        assert!(!text.contains("Unplanned work"));
+        assert!(!text.contains("Add these tasks"));
     }
+    let picks = daily(&db).list().await.unwrap();
+    assert_eq!(picks.len(), 2);
+    assert!(picks.iter().all(|pick| pick.task_id != unplanned));
 }
 
 #[tokio::test]
-async fn backlog_without_offer_uses_local_eight_and_retries_durably_with_live_filtering() {
-    let db = TestDb::new().await;
-    let id = task(&db, "Unplanned work").await;
-    // Save timezone history without leaving anything eligible for carryover.
-    sqlx::query("INSERT INTO morning_offers(user_id,timezone,reset_at,due_at,valid_until,state) VALUES ($1,'Asia/Kathmandu','2026-01-01Z','2026-01-01Z','2026-01-02Z','expired')")
-        .bind(db.user.id).execute(&db.pool).await.unwrap();
-    for instant in [
-        "2026-03-29T02:14:59Z",
-        "2026-03-29T02:15:00Z",
-        "2026-03-29T03:00:00Z",
-    ] {
-        support::backlog_at(&db, instant).await;
-        let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM morning_offers WHERE state='pending'")
-                .fetch_one(&db.pool)
-                .await
-                .unwrap();
-        assert_eq!(count, if instant.ends_with("14:59Z") { 0 } else { 1 });
-    }
-    let valid_schedule: bool = sqlx::query_scalar("SELECT timezone='Asia/Kathmandu' AND due_at='2026-03-29T02:15Z' AND valid_until='2026-03-29T20:15Z' FROM morning_offers WHERE state='pending'")
-        .fetch_one(&db.pool).await.unwrap();
-    assert!(valid_schedule);
-    sqlx::query("DELETE FROM morning_offers WHERE state='expired'")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    let offer = due(&db).await;
-    let bot = Arc::new(FakeBot::default());
-    *bot.fail.lock().unwrap() = true;
-    let worker = MorningWorker::new(db.pool.clone(), bot.clone());
-    assert!(worker.deliver_due().await.is_err());
-    assert!(bot.offers.lock().unwrap().is_empty());
-    assert_eq!(bot.messages.lock().unwrap().len(), 1);
-    worker.deliver_due().await.unwrap();
-    assert_eq!(bot.messages.lock().unwrap().len(), 1);
-    *bot.fail.lock().unwrap() = false;
-    // Work added to today while delivery failed must disappear on retry.
-    daily(&db).select(id, None, "Asia/Kathmandu").await.unwrap();
-    sqlx::query(
-        "UPDATE morning_offers SET backlog_next_attempt_at=statement_timestamp() WHERE id=$1",
-    )
-    .bind(offer)
-    .execute(&db.pool)
-    .await
-    .unwrap();
-    MorningWorker::new(db.pool.clone(), bot.clone())
-        .deliver_due()
-        .await
-        .unwrap();
-    assert_eq!(bot.messages.lock().unwrap().len(), 1);
-    let sent: bool = sqlx::query_scalar("SELECT backlog_sent FROM morning_offers WHERE id=$1")
-        .bind(offer)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert!(sent);
-}
-
-#[tokio::test]
-async fn multiple_due_timezone_groups_wait_for_all_choices_and_share_one_backlog() {
-    let db = TestDb::new().await;
-    task(&db, "Unplanned").await;
-    let store = MorningStore::new(db.pool.clone());
-    let mut offers = Vec::new();
-    for zone in ["UTC", "Etc/UTC"] {
-        let id: i64 = sqlx::query_scalar("INSERT INTO morning_offers(user_id,timezone,reset_at,due_at,valid_until) VALUES ($1,$2,statement_timestamp()-interval '8 hours',statement_timestamp()-interval '1 minute',statement_timestamp()+interval '1 hour') RETURNING id")
-            .bind(db.user.id).bind(zone).fetch_one(&db.pool).await.unwrap();
-        offers.push(id);
-    }
-    assert_eq!(
-        store.decide(offers[0], TELEGRAM_ID, false).await.unwrap(),
-        Decision::Declined
-    );
-    assert!(store.claim_backlog().await.unwrap().is_none());
-    assert_eq!(
-        store.decide(offers[1], TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(0)
-    );
-    let claimed = store.claim_backlog().await.unwrap().unwrap();
-    assert_eq!(claimed.1, db.user.id);
-    assert_eq!(claimed.2, TELEGRAM_ID);
-    assert!(store.claim_backlog().await.unwrap().is_none());
-    store.backlog_sent(claimed.0).await.unwrap();
-    assert!(store.claim_backlog().await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn backlog_morning_defaults_to_utc_and_uses_dst_calendar_dates_without_backfill() {
-    let db = TestDb::new().await;
-    task(&db, "Plan").await;
-    support::backlog_at(&db, "2026-03-08T07:59:59Z").await;
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM morning_offers")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
-    support::backlog_at(&db, "2026-03-08T08:00:00Z").await;
-    let zone: String = sqlx::query_scalar("SELECT timezone FROM morning_offers")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(zone, "UTC");
-    sqlx::query("UPDATE morning_offers SET timezone='America/New_York', state='expired'")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    // Fall-back day: local 08:00 is 13:00 UTC, not yesterday's UTC offset.
-    support::backlog_at(&db, "2026-11-01T12:59:59Z").await;
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM morning_offers")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 1);
-    support::backlog_at(&db, "2026-11-01T13:00:00Z").await;
-    let valid: bool = sqlx::query_scalar("SELECT timezone='America/New_York' AND due_at='2026-11-01T13:00Z' AND valid_until='2026-11-02T07:00Z' FROM morning_offers WHERE state='pending'").fetch_one(&db.pool).await.unwrap();
-    assert!(valid);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM morning_offers")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 2); // No groups for the months of downtime.
-}
-
-#[tokio::test]
-async fn scheduled_only_mornings_offer_without_selecting_and_yes_selects_once() {
+async fn scheduled_only_mornings_select_and_report_once() {
     use backend::dao::{PgScheduledDao, ScheduledDao};
     let db = TestDb::new().await;
     let template = schedule(&db, "Exercise <&>").await;
@@ -1351,45 +1081,31 @@ async fn scheduled_only_mornings_offer_without_selecting_and_yes_selects_once() 
         .await
         .unwrap();
     assert!(store.claim().await.unwrap().is_none());
-    let id = due(&db).await;
+    due(&db).await;
     let bot = Arc::new(FakeBot::default());
     let worker = MorningWorker::new(db.pool.clone(), bot.clone());
     worker.deliver_due().await.unwrap();
     worker.deliver_due().await.unwrap();
     {
-        let messages = bot.offers.lock().unwrap();
+        let messages = bot.messages.lock().unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].0, TELEGRAM_ID);
-        assert!(messages[0].2.concat().contains("Exercise &lt;&amp;&gt;"));
+        assert!(messages[0].1.concat().contains("Exercise &lt;&amp;&gt;"));
     }
-    assert!(scheduled.daily().await.unwrap().is_empty());
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID + 1, true).await.unwrap(),
-        Decision::Unavailable
-    );
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(1)
-    );
     let picks = scheduled.daily().await.unwrap();
     assert_eq!(picks.len(), 1);
     assert_eq!(picks[0].scheduled_task_id, template);
     assert!(!picks[0].completed);
     assert!(!picks[0].subtasks[0].completed);
     assert_eq!(daily(&db).summary().await.unwrap().len(), 1);
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Unavailable
-    );
     scheduled.dismiss(occurrence).await.unwrap();
     worker.deliver_due().await.unwrap();
     assert!(scheduled.daily().await.unwrap().is_empty());
-    assert_eq!(bot.offers.lock().unwrap().len(), 1);
+    assert_eq!(bot.messages.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn scheduled_and_carryover_share_offer_and_no_keeps_both_out_of_daily_list() {
-    use backend::dao::{PgScheduledDao, ScheduledDao};
+async fn scheduled_and_carryover_join_the_same_daily_list() {
     let db = TestDb::new().await;
     let ordinary = task(&db, "Carry me").await;
     daily(&db).select(ordinary, None, "UTC").await.unwrap();
@@ -1406,30 +1122,17 @@ async fn scheduled_and_carryover_share_offer_and_no_keeps_both_out_of_daily_list
         .unwrap();
     let store = MorningStore::new(db.pool.clone());
     store.sweep().await.unwrap();
-    let id = due(&db).await;
-    let offer = store.claim().await.unwrap().unwrap();
-    assert_eq!(offer.items.len(), 2);
-    assert!(offer.items.iter().any(|i| i.task == "Carry me"));
-    assert!(offer.items.iter().any(|i| i.task == "Scheduled"));
-    assert_ne!(offer.items[0].task_id, offer.items[1].task_id);
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, false).await.unwrap(),
-        Decision::Declined
-    );
-    store.sweep().await.unwrap();
-    assert!(store.claim().await.unwrap().is_none());
-    assert!(daily(&db).list().await.unwrap().is_empty());
-    assert!(
-        PgScheduledDao::new(db.pool.clone(), db.user.id)
-            .daily()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    due(&db).await;
+    store.claim().await.unwrap().unwrap();
+    let items = daily(&db).summary().await.unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|item| item.task == "Carry me"));
+    assert!(items.iter().any(|item| item.task == "Scheduled"));
+    assert_ne!(items[0].task_id, items[1].task_id);
 }
 
 #[tokio::test]
-async fn scheduled_acceptance_filters_deleted_hidden_expired_and_unoffered_work() {
+async fn automatic_scheduled_selection_filters_stale_work_and_does_not_reapply() {
     use backend::dao::{PgScheduledDao, ScheduledDao};
     let db = TestDb::new().await;
     for name in ["Keep", "Deleted", "Hidden", "Expired"] {
@@ -1440,10 +1143,7 @@ async fn scheduled_acceptance_filters_deleted_hidden_expired_and_unoffered_work(
         .unwrap();
     let store = MorningStore::new(db.pool.clone());
     store.sweep().await.unwrap();
-    let id = due(&db).await;
-    let offer = store.claim().await.unwrap().unwrap();
-    assert_eq!(offer.items.len(), 4);
-    store.sent(id).await.unwrap();
+    due(&db).await;
     sqlx::query("DELETE FROM scheduled_tasks WHERE description = 'Deleted'")
         .execute(&db.pool)
         .await
@@ -1454,15 +1154,13 @@ async fn scheduled_acceptance_filters_deleted_hidden_expired_and_unoffered_work(
         .unwrap();
     sqlx::query("UPDATE scheduled_occurrences SET expires_at = statement_timestamp() - interval '1 second' WHERE description = 'Expired'")
         .execute(&db.pool).await.unwrap();
-    schedule(&db, "Created after offer").await;
+    let report = store.claim().await.unwrap().unwrap();
+    store.sent(&report.groups).await.unwrap();
+    schedule(&db, "Created after morning setup").await;
     backend::dao::generate_scheduled(&db.pool, None)
         .await
         .unwrap();
     store.sweep().await.unwrap();
-    assert_eq!(
-        store.decide(id, TELEGRAM_ID, true).await.unwrap(),
-        Decision::Accepted(1)
-    );
     let items = PgScheduledDao::new(db.pool.clone(), db.user.id)
         .daily()
         .await

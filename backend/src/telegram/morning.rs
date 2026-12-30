@@ -2,7 +2,7 @@ use super::TelegramSender;
 use crate::{
     bot_commands::BotMessage,
     morning::{BotCallback, BotUpdate, MorningBot},
-    service::{MessageSender, NotificationError},
+    service::NotificationError,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -100,7 +100,6 @@ impl MorningBot for TelegramSender {
                 "scope": {"type": "all_private_chats"},
                 "commands": [
                     {"command": "today", "description": "Show current Tasks of the day"},
-                    {"command": "morning", "description": "Resend unanswered morning offer"},
                     {"command": "remind", "description": "Show unfinished tasks outside today's list"},
                     {"command": "help", "description": "Show available commands"},
                     {"command": "start", "description": "Get started with Scheduler"}
@@ -109,31 +108,6 @@ impl MorningBot for TelegramSender {
         )
         .await
     }
-    async fn offer(
-        &self,
-        recipient: i64,
-        offer_id: i64,
-        messages: &[String],
-    ) -> Result<(), NotificationError> {
-        let Some((last, earlier)) = messages.split_last() else {
-            return Ok(());
-        };
-        self.send(recipient, earlier).await?;
-        self.call_ok(
-            "sendMessage",
-            json!({
-                "chat_id": recipient,
-            "text": last,
-            "parse_mode": "HTML",
-                "reply_markup": {"inline_keyboard": [[
-                    {"text": "Yes", "callback_data": format!("morning:{offer_id}:yes")},
-                    {"text": "No", "callback_data": format!("morning:{offer_id}:no")}
-                ]]}
-            }),
-        )
-        .await
-    }
-
     async fn updates(&self, offset: i64) -> Result<Vec<BotUpdate>, NotificationError> {
         let updates: Updates = self
             .call(

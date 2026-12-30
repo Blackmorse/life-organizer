@@ -101,6 +101,13 @@ pub(super) fn daily_messages(items: &[DailyTaskSummary]) -> Vec<String> {
     if items.is_empty() {
         return Vec::new();
     }
+    let mut html = HtmlMessages::default();
+    append_daily_summary(&mut html, items);
+    html.flush();
+    html.messages
+}
+
+fn append_daily_summary(html: &mut HtmlMessages, items: &[DailyTaskSummary]) {
     // Summary rows are selected work, never the context-only parent headings.
     let completed = items.iter().filter(|item| item.completed).count();
     let total = items.len();
@@ -111,36 +118,24 @@ pub(super) fn daily_messages(items: &[DailyTaskSummary]) -> Vec<String> {
         "□".repeat(10 - filled),
         completed * 100 / total,
     );
-    let mut html = HtmlMessages::default();
-    append_summary(
-        &mut html,
-        items,
-        "Tasks for today are ready!",
-        &footer,
-        Code,
-    );
-    html.flush();
-    html.messages
+    append_summary(html, items, "Tasks for today are ready!", &footer, Code);
 }
 
-/// Keep notices and the actionable offer together, splitting only at Telegram's
-/// size limit. The final question always accompanies the Yes/No buttons.
+/// Keep the live daily list and informational notices in one report when they fit.
 pub(crate) fn morning_messages(
     items: &[DailyTaskSummary],
     tomorrow: &[DailyTaskSummary],
     yesterday: &[DailyTaskSummary],
 ) -> Vec<String> {
     let mut html = HtmlMessages::default();
+    if !items.is_empty() {
+        append_daily_summary(&mut html, items);
+    }
     for (section, title, footer) in [
         (
             tomorrow,
             "Note: tomorrow there are scheduled one-time tasks",
             "These reminders are for tomorrow; they are not added to today's list.",
-        ),
-        (
-            items,
-            "Suggested tasks for today: planned tasks, scheduled work, reminders and unfinished daily picks",
-            "",
         ),
         (
             yesterday,
@@ -154,9 +149,6 @@ pub(crate) fn morning_messages(
             }
             append_summary(&mut html, section, title, footer, Bold);
         }
-    }
-    if !items.is_empty() {
-        html.append("\n\nAdd these tasks from Suggested tasks for today to Tasks of the day? Use /morning to show this offer again.", Plain);
     }
     html.flush();
     html.messages
@@ -308,7 +300,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn morning_sections_share_one_message_with_unambiguous_final_choice() {
+    fn morning_sections_share_one_message_with_daily_progress() {
         let item = |task: &str| DailyTaskSummary {
             source: DailyTaskSource::Reminder,
             task_id: 1,
@@ -326,10 +318,9 @@ mod tests {
         assert_eq!(messages.len(), 1);
         let text = &messages[0];
         assert!(text.contains("Today &lt;&amp;&gt;"));
-        assert!(text.find("Yesterday").unwrap() < text.find("Add these tasks").unwrap());
-        assert!(text.ends_with("Use /morning to show this offer again."));
-        assert!(!text.contains("Progress today:"));
-        assert!(!text.contains("<code>"));
+        assert!(text.find("Progress today:").unwrap() < text.find("Yesterday").unwrap());
+        assert!(!text.contains("Add these tasks"));
+        assert!(text.contains("<code>"));
 
         let messages = morning_messages(&[item(&"😀<&>".repeat(3000))], &[], &[item("Yesterday")]);
         assert!(messages.len() > 1);
@@ -337,18 +328,15 @@ mod tests {
             let rendered = text
                 .replace("<b>", "")
                 .replace("</b>", "")
+                .replace("<code>", "")
+                .replace("</code>", "")
                 .replace("&lt;", "<")
                 .replace("&gt;", ">")
                 .replace("&amp;", "&");
             assert!(rendered.encode_utf16().count() <= 4096);
             assert_eq!(text.matches("<b>").count(), text.matches("</b>").count());
         }
-        assert!(
-            messages
-                .last()
-                .unwrap()
-                .contains("Add these tasks from Suggested tasks for today")
-        );
+        assert!(messages.last().unwrap().contains("Yesterday"));
         assert!(morning_messages(&[], &[], &[]).is_empty());
         assert!(
             !morning_messages(&[], &[], &[item("Yesterday")])
@@ -525,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn category_identity_scheduled_section_and_multiline_indentation_are_preserved() {
+    fn morning_summary_preserves_category_identity_and_multiline_labels() {
         let item = |task_id, category_id: Option<i64>, task: &str, subtask: Option<&str>| {
             DailyTaskSummary {
                 source: if category_id.is_some() {
@@ -556,11 +544,11 @@ mod tests {
         assert_eq!(text.matches("📁 Same &lt;&amp;&gt;").count(), 2);
         assert_eq!(text.matches("🔁 Scheduled").count(), 1);
         assert!(text.find("Third").unwrap() < text.find("Second").unwrap());
-        assert!(text.contains(&format!("<b>{indent}📋 First\n{indent}  task</b>")));
-        assert!(text.contains(&format!("{indent}{indent}🔹 First\n{indent}{indent}  step")));
+        assert!(text.contains(&format!("{indent}📋 <code>First\ntask</code>")));
+        assert!(text.contains(&format!("{indent}{indent}🔹 <code>First\nstep</code>")));
         assert!(text.contains(&format!(
-            "<b>{indent}📋 Exercise</b>\n{indent}{indent}🔹 Warm up"
+            "{indent}📋 <code>Exercise</code>\n{indent}{indent}🔹 <code>Warm up</code>"
         )));
-        assert!(!text.contains("Progress today:"));
+        assert!(text.contains("Progress today:"));
     }
 }

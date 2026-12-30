@@ -59,7 +59,7 @@ export function ReminderTasks({ tasks, query, disabled, error, onSave, onDelete,
   const [editing, setEditing] = useState<number | 'new' | null>(null)
   const visible = tasks.filter((item) => `${item.description} ${reminderDate(item)}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).sort((a, b) => a.due_at - b.due_at || a.id - b.id)
   return <Box component="section" aria-label="Reminder tasks" sx={{ mt: 2 }}>
-    <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>One-time tasks with a date and optional time. Leave time empty to do the task anytime during that day. The bot gives a heads-up at 08:00 the day before, then offers them at 08:00 on their date, in the saved timezone. Use Add to today for an unfinished reminder due today, even if you skipped the offer.</Typography>
+    <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>One-time tasks with a date and optional time. Leave time empty to do the task anytime during that day. The bot gives a heads-up at 08:00 the day before. Unfinished reminders join Tasks of the day at 08:00 on their date in the saved timezone. Use Add to today to select a due reminder manually.</Typography>
     <Button disabled={disabled || editing !== null} onClick={() => setEditing('new')}>Add reminder task</Button>
     <ChecklistLibrary checklists={checklists} disabled={disabled} error={error} onSave={onSaveChecklist} onDelete={onDeleteChecklist} />
     {editing === 'new' && <Paper variant="outlined" sx={{ p: 2, mt: 2 }}><ReminderForm disabled={disabled} onSave={onSave} onCancel={() => setEditing(null)} /></Paper>}

@@ -26,15 +26,14 @@ standalone browser.
   to future calendar days through year 9998. Ordinary moves use device timezone;
   reminder moves preserve saved local time/timezone and reschedule the actual
   reminder. The backend atomically removes today's selection and prepares the
-  target date's 08:00 offer. Original ordinary progress stays saved. Scheduled work
+  target date's automatic 08:00 selection. Original ordinary progress stays saved. Scheduled work
   has no move control. Failed writes retain the date draft and today's rows; saved
   moves remove rows immediately, then refresh future highlights and reminders.
   Post-save refresh errors explicitly report that the move was saved.
 
 - Reminder and Scheduled tabs show per-task **Add to today** for unfinished work
   due today and missing from Tasks of the day, plus an **In Tasks of the day** badge
-  for selected work. Selection works before 08:00 and after skipped/declined offers
-  or creating due tasks. Backend-provided `available_today_until` determines
+  for selected work. Select manually before 08:00 or after morning setup. Backend-provided `available_today_until` determines
   eligibility in the saved timezone (reminder calendar date; scheduled 02:00 planning
   day). Expired windows hide controls immediately; 30-second/focus refresh reloads
   eligibility. Removed scheduled occurrences can be explicitly re-added with their
@@ -54,9 +53,8 @@ standalone browser.
   replanning replaces the existing future date for each selected pick. Selection
   saves device IANA timezone; tomorrow means next calendar date, even before 02:00.
   At the chosen date's 02:00 the
-  UI clears future highlights and the backend preserves picks for its 08:00 Yes/No
-  morning offer, alongside carryover/scheduled/reminder work. Yes adds unfinished
-  eligible work to today's list; No dismisses. Future picks never join today's
+  UI clears future highlights. Eligible picks join the daily list automatically at
+  08:00, alongside carryover, scheduled work, and reminders. Future picks never join today's
   checklist or summary directly. Stable IDs preserve edits/reordering. Failed
   writes retain selection, and loading/saving disables planning controls. Later-date
   plans persist server-side; the calendar highlight reflects today/tomorrow picks.
@@ -65,8 +63,8 @@ standalone browser.
   work can be done anytime during that date; it displays as **All day**. New dates are entered in
   device timezone and saved as Unix milliseconds plus IANA timezone. Existing
   instants/timezones survive description-only edits. At 08:00 the bot lists tomorrow's
-  reminders, then offers same-day daily-list inclusion at 08:00 on their calendar
-  date (including events before 02:00). Accepted reminders show exact saved-zone
+  reminders. Eligible reminders join the daily list automatically at 08:00 on their
+  calendar date (including events before 02:00). Selected reminders show exact saved-zone
   time or their date and All day, plus a Reminder badge in Tasks of the day; completion updates the original
   reminder and resends the current summary. Removing a daily pick keeps the
   reminder/progress; expiry preserves unfinished reminders. Reminders refresh with
@@ -75,13 +73,12 @@ standalone browser.
   reopened until 02:00 after their due date in the saved timezone, then backend
   cleanup deletes them; the next 30-second/focus refresh removes them from the tab.
   Unfinished past reminders stay visible. Rescheduling clears
-  selection, preserves completion and invalidates old buttons. No event-time alert.
+  selection and preserves completion. No event-time alert.
 - Scheduled tasks tab manages category-free recurring tasks with description,
   ordered subtask templates, required weekday selection, and saved IANA
   timezone (initially the device timezone). Select all weekdays for every day.
-  Due occurrences are offered by the bot at 08:00 in their saved timezone, even
-  without ordinary carryover. Yes adds them to Tasks of the day with a Scheduled
-  badge; No leaves them out. Reads never automatically select scheduled work.
+  Due occurrences join Tasks of the day automatically at 08:00 in their saved
+  timezone and show a Scheduled badge. Reads never select scheduled work.
   Completion, subtask edits, and removal affect that occurrence only; removing
   skips today without regenerating on refresh. Template edits affect future
   snapshots; deletion removes the schedule and its occurrences. No template archive.
@@ -90,7 +87,7 @@ standalone browser.
   an independent timer clears expired rows at rollover even if a request hangs.
   Backend generation also runs while the app is closed and catches
   up current-day candidates after downtime. No missed-day backfill or scheduled
-  carryover; each due day gets fresh candidates. Reopen/Refresh loads accepted work.
+  carryover; each due day gets fresh candidates. Reopen/Refresh loads selected work.
   Scheduled progress changes resend the current Telegram summary after saving.
 - Tasks of the day tab tracks whole-task and individual-subtask picks with
   completion checkboxes and remove buttons. Calendar buttons beside active task
@@ -106,9 +103,9 @@ standalone browser.
   Each pick expires at the next 02:00 in the device IANA timezone captured on add.
   A timer and focus/visibility checks clear expired UI picks, including on resume.
   Original tasks and progress are never cleared by daily expiry.
-  At 08:00 in the saved device timezone, the backend bot offers unfinished picks
-  from the previous daily list with Yes/No buttons. Yes restores still-eligible
-  picks until next local 02:00; No dismisses. Reopen/Refresh loads bot-restored picks.
+  At 08:00 in the saved device timezone, the worker restores eligible unfinished
+  picks until the next local 02:00 and sends the current daily list. Reopen/Refresh
+  loads automatically selected picks.
 - Finalize tasks sends all current daily picks to the user's private bot chat,
   grouped under bold 📁 category headings, with indented tasks and deeper-indented
   subtasks. Category-free scheduled work uses a 🔁 Scheduled section.
@@ -326,7 +323,7 @@ remain `/categories` and `/tasks`, including `/{id}` for read/update/delete.
   next-calendar-day plans only, even when saving a later date.
   Adding steps reloads tasks before publishing picks to obtain stable IDs. Initial
   load/Refresh fetch future picks; timer and focus/visibility checks clear expired
-  highlights. No frontend request is required to generate/send the morning offer.
+  highlights. The backend selects and reports morning work independently of the frontend.
 - `POST /daily-tasks/finalize` has no body and returns `204` after Telegram accepts
   the summary. The backend derives recipient and list from verified identity and
   stored picks. Empty lists/unavailable bot chats return `400`; other Telegram

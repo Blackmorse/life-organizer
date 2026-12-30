@@ -236,33 +236,3 @@ pub async fn prepare_reminders_at(
     }
     Ok(())
 }
-
-pub async fn prepare_backlog_at(pool: &PgPool, instant: DateTime<Utc>) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let owners: Vec<(i64,String)>=sqlx::query_as("SELECT u.id,COALESCE(
-        (SELECT p.timezone FROM daily_tasks p JOIN tasks t ON t.id=p.task_id JOIN categories c ON c.id=t.category_id WHERE c.user_id=u.id ORDER BY p.expires_at DESC,t.id DESC LIMIT 1),
-        (SELECT o.timezone FROM morning_offers o WHERE o.user_id=u.id ORDER BY o.reset_at DESC,o.id DESC LIMIT 1),
-        (SELECT timezone FROM scheduled_tasks WHERE user_id=u.id ORDER BY id DESC LIMIT 1),
-        (SELECT timezone FROM reminder_tasks WHERE user_id=u.id ORDER BY id DESC LIMIT 1),'UTC')
-        FROM users u WHERE EXISTS(SELECT 1 FROM tasks t JOIN categories c ON c.id=t.category_id WHERE c.user_id=u.id AND NOT t.completed)
-        AND NOT EXISTS(SELECT 1 FROM morning_offers o WHERE o.user_id=u.id AND o.reset_at <= $1 AND o.valid_until > $1) ORDER BY u.id")
-        .bind(instant).fetch_all(&mut *tx).await?;
-    for (owner, timezone) in owners {
-        let zone = self::timezone(&timezone)?;
-        let day = planning::planning_date(zone, instant);
-        let due = planning::at(zone, day, 8);
-        let until = planning::at(zone, day.succ_opt().unwrap(), 2);
-        if due <= instant && until > instant {
-            offer(
-                &mut tx,
-                owner,
-                &timezone,
-                planning::at(zone, day, 2),
-                due,
-                until,
-            )
-            .await?;
-        }
-    }
-    tx.commit().await
-}

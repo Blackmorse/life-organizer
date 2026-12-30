@@ -43,7 +43,7 @@ There are three logical app components but initially only two subprojects:
   in a nonempty list automatically completes the parent task.
 - **Completion/archive:** Completing a task moves it out of the active view into
   a read-only archive. Restore is the only allowed change to an archived task.
-- **Notifications:** Daily-list summaries and an 08:00 offer to carry unfinished picks into the new day through Yes/No bot buttons.
+- **Notifications:** Daily-list summaries and automatic 08:00 planning that carries unfinished picks into the new day.
 - **Scheduled tasks:** Category-free recurring templates with required weekdays
   and saved IANA timezone. Due planning days receive independent daily occurrences.
 - **Reminder tasks:** Category-free one-time work with a required date, optional time, and saved
@@ -99,19 +99,17 @@ Telegram Mini App authentication is implemented; standalone browser login,
 deployment, and schemas for future features remain undecided.
 Outbound Telegram bot messaging is implemented for daily-list finalization,
 using a shared reqwest client inside the backend. A background worker preserves
-unfinished expired picks, offers them at 08:00 in their saved device timezone,
-and polls Telegram Yes/No callbacks. PostgreSQL stores offers and polling progress;
+unfinished expired picks, adds them automatically at 08:00 in their saved device
+timezone, and sends the daily list. PostgreSQL stores morning groups and polling progress;
 private-chat `/today` resends the current daily list, while `/start` and `/help`
 explain commands. The worker registers Telegram command suggestions at startup
 and polls messages alongside callbacks. Commands reuse user-scoped daily logic.
 An advisory lock selects one worker. Task subcategories and implementation
 plans are not implemented yet.
 
-Morning suggestions and informational reminder notes share one message per offer
-when they fit Telegram's size limit, with the selection question and Yes/No
-buttons at the end. `/morning` resends due, unexpired, unanswered offers with live
-filtering and original decision IDs; it never reopens answered offers or selects
-tasks automatically. Empty `/today` replies point users to `/morning`.
+The morning summary combines all groups already due for the user and includes
+informational reminder notes when applicable. Long reports split at Telegram's size
+limit. `/morning` is a compatibility alias for `/today`.
 
 Private-chat voice recordings are transcribed through a provider-neutral
 `SpeechRecognizer`. OpenAI is the initial provider, implemented
@@ -149,18 +147,14 @@ tomorrow, or an explicit future date through `add_task_to_day`. The assistant li
 categories and active tasks before choosing a target; writes recheck the listed
 name, category and step identities/order under lock. Today adds immediately and
 sends the shared daily summary. Future plans preserve today's picks and use the
-existing 08:00 Yes/No flow. Timezone comes from saved user history (UTC fallback)
+automatic 08:00 morning setup. Timezone comes from saved user history (UTC fallback)
 unless explicitly supplied. Example: “Add buy groceries from Home to today” or
 “Plan the deploy backend step in Release, category Work, for 2027-02-03.”
 
-After the 08:00 setup, the bot reminds users of unfinished ordinary tasks outside
-Tasks of the day, ordered Soon → Upcoming → Someday. A Yes/No offer waits for the
-user's decision; mornings without an actionable offer send the reminder directly.
+`/remind` sends the live backlog on demand, ordered Soon → Upcoming → Someday.
 Any active pick for a task (including one subtask) excludes that task. Scheduled
-and reminder tasks never appear. `/remind` sends this live backlog on demand;
-`/start` and `/help` explain both `/today` and `/remind`. Morning backlog delivery
-uses saved timezone history, falling back to UTC when none exists, and persists
-delivery/retry state across restarts.
+and reminder tasks never appear. `/start` and `/help` explain both `/today` and
+`/remind`.
 
 Scheduled tasks live in separate user-owned `scheduled_tasks` and
 `scheduled_occurrences` tables. The Scheduled tasks tab manages description,
@@ -168,13 +162,10 @@ optional ordered subtasks, and a required weekly schedule (one or more
 weekdays; all seven means daily). Saved device timezone determines planning days,
 which run from local 02:00 to the next local 02:00. A background sweep and lazy
 API generation create today's due candidates idempotently, including after
-downtime, without backfilling missed days. At local 08:00 the bot offers them
-alongside ordinary carryover (or on their own). Yes adds them to the daily list;
-No leaves them out. Each accepted occurrence starts unchecked;
-completion and removal affect today only. Schedule edits affect future snapshots;
-deleting a schedule deletes its occurrences. Only accepted occurrences join daily-list
-Telegram summaries. Scheduled work is offered fresh on due days, never carried
-over from an expired occurrence.
+downtime, without backfilling missed days. At local 08:00, due occurrences join
+the daily list automatically and start unchecked. Completion and removal affect
+today only. Schedule edits affect future snapshots; deleting a schedule deletes
+its occurrences. Scheduled work is selected fresh on due days and never carries over.
 
 Bot messages linking into a specific Mini App category/task were discussed as
 a possible next feature. Destination links and launch-destination handling are
@@ -185,20 +176,20 @@ checks would still apply. See the subproject guides for integration options.
 Reminder tasks have their own UI tab and user-owned `reminder_tasks` table.
 Reminder and Scheduled tabs have per-task **Add to today** buttons for unfinished
 work due today but absent from the daily list. Manual selection works independently
-of morning offers, is idempotent, and restores removed scheduled occurrences with
+of morning setup, is idempotent, and restores removed scheduled occurrences with
 their existing progress. Saved timezone determines eligibility: reminder calendar
 date, or scheduled planning day starting at 02:00. Original expiry rules apply.
 The saved timezone defines calendar dates: at 08:00 on the preceding date the
 bot lists tomorrow's reminders (informational only); at 08:00 on the event date
-it offers them alongside scheduled work and carryover with the existing Yes/No
-buttons. Notices also send without other daily work. Timed reminders show exact
-time; date-only reminders show their date and All day in bot messages and UI.
-Acceptance adds reminders until the following calendar day's
+they join Tasks of the day automatically alongside scheduled work and carryover.
+Notices also send without other daily work. Timed reminders show exact time;
+date-only reminders show their date and All day in bot messages and UI.
+Selected reminders stay in the daily list until the following calendar day's
 02:00; completion updates the reminder, and daily removal preserves it.
-Reminders never recur or carry over. Rescheduling clears daily selection and old
-buttons cannot select changed dates/timezones. Completed reminders can be reopened
-until 02:00 after their due date in the saved timezone, then are automatically
-deleted from their tab and storage. Unfinished reminders remain. Cleanup runs in
+Reminders never recur or carry over. Rescheduling clears daily selection and
+invalidates stale morning links. Completed reminders can be reopened until 02:00
+after their due date in the saved timezone, then are automatically deleted from
+their tab and storage. Unfinished reminders remain. Cleanup runs in
 the background and on reminder listing, including after downtime.
 Unfinished reminders send independent bot alerts, even when not selected for today:
 timed work one elapsed hour before its due instant; all-day work at 21:00, 23:00,
@@ -265,9 +256,9 @@ Tasks of the day are implemented: users select whole active tasks or individual
 subtasks with calendar buttons, then track completion in a dedicated tab.
 Daily ordinary tasks, selected task groups, and individual steps have a **Move to
 another day** menu with Tomorrow and Select date. Moves atomically remove today's
-selection and save unfinished selected work for the chosen date's 08:00 Yes/No
-offer, preserving original progress and stable IDs. Future plans suppress backlog
-reminders until their handoff. Reminder moves reschedule the actual reminder date,
+selection and save unfinished work for automatic addition at 08:00 on the chosen
+date, preserving original progress and stable IDs. Future plans stay out of
+`/remind` until their handoff. Reminder moves reschedule the actual reminder date,
 preserving saved local time/timezone and clearing daily selection. Scheduled work
 cannot move. Text/voice requests share the same guarded move application logic;
 the assistant must list today's work before moving an exact returned ID.
@@ -275,15 +266,13 @@ One calendar button beside ordinary tasks/subtasks opens **Add for today**,
 **Add for tomorrow**, or **Select date**. Today/tomorrow options become removal
 actions when selected. Future planning leaves today's picks and progress intact;
 choosing a date replaces that pick's previous future plan and uses the same 08:00
-suggestion flow as daily moves. Parent selection uses all current steps, as for today.
+morning setup as daily moves. Parent selection uses all current steps, as for today.
 Tomorrow means the next calendar date in the device IANA timezone captured on add,
 even before 02:00. Migration `0014_tomorrow_tasks.sql` stores independent picks;
-at the target date's 02:00 they move into durable morning-offer storage. At 08:00
-they join unfinished carryover, scheduled work, and reminders in the same Yes/No
-offer, including mornings with only planned work. Yes adds still-unfinished owned
-work to today's list without duplicates; No dismisses. Completed/deleted tasks or
-steps are filtered live, edits/reorders preserve stable links, and removing a
-future pick changes no original work. Restart catches up still-valid offers only.
+at the target date's 02:00 they move into durable morning storage. At 08:00,
+eligible planned work joins Tasks of the day automatically, without duplicating
+current picks. Completed/deleted tasks or steps are filtered live. Edits and
+reorders preserve stable links; removing a future pick changes no original work.
 Selections persist in PostgreSQL and expire at the next 02:00 in the device's
 IANA timezone supplied when adding each pick. Adding a task with subtasks selects
 all its current steps instead of the parent, preserving completion flags; tasks
@@ -301,13 +290,11 @@ affect daily picks. Delivery failure preserves saved progress and allows manual
 resending through Finalize tasks.
 Daily bot reports end with completed/total selected work and a ten-cell text
 progress bar with percentage. Selected tasks and subtasks each count once;
-context-only parent headings do not count. Finalization, `/today`, and completion
-reports share this footer, shown once after the full list.
-At 08:00, the bot offers unfinished picks from the previous daily list with Yes/No
-buttons. Yes restores only still-unfinished owned work, without duplicating current
-picks; No dismisses the offer. Offers expire at the next local 02:00. The backend
-must be running; after downtime it sends still-valid due offers. Bot-restored picks
-appear when reopening or refreshing the Mini App.
+context-only parent headings do not count. Morning summaries, finalization,
+`/today`, and completion reports share this footer.
+At 08:00, the bot restores eligible unfinished picks and sends the current daily
+list. Restart catches up only still-valid morning groups, through local 02:00.
+Reopen or refresh the Mini App to load the selected work.
 
 - Preserve the two-subproject monorepo structure unless explicitly asked to change it.
 - Keep the bot within the backend initially.

@@ -1,12 +1,8 @@
-//! Durable morning-offer orchestration. Telegram transport and SQL stay behind
-//! their own boundaries; callbacks never trust a client-supplied owner.
+//! Automatic morning planning and durable Telegram report delivery.
 use crate::{
     bot_commands::{BotCommands, BotMessage, TODAY_COMMAND},
-    dao::{
-        PgBacklogDao,
-        morning::{Decision, MorningStore},
-    },
-    service::{BacklogService, MessageSender, NotificationError, ServiceError, morning_messages},
+    dao::{DailyDao, PgDailyDao, morning::MorningStore},
+    service::{MessageSender, NotificationError, ServiceError, morning_messages},
     speech::{SpeechError, SpeechRecognizer},
     task_assistant::VoiceAssistant,
 };
@@ -37,12 +33,6 @@ pub trait MorningBot: MessageSender {
         Err(SpeechError::RecognitionFailed)
     }
     async fn configure_commands(&self) -> Result<(), NotificationError>;
-    async fn offer(
-        &self,
-        recipient: i64,
-        offer_id: i64,
-        messages: &[String],
-    ) -> Result<(), NotificationError>;
     async fn updates(&self, offset: i64) -> Result<Vec<BotUpdate>, NotificationError>;
     async fn answer(&self, callback_id: &str, text: &str) -> Result<(), NotificationError>;
 }
@@ -54,7 +44,6 @@ pub struct MorningWorker {
     bot: Arc<dyn MorningBot>,
     speech: Option<Arc<dyn SpeechRecognizer>>,
     assistant: Option<Arc<dyn VoiceAssistant>>,
-    backlog_delivery: tokio::sync::Mutex<()>,
 }
 
 impl MorningWorker {
@@ -66,7 +55,6 @@ impl MorningWorker {
             bot,
             speech: None,
             assistant: None,
-            backlog_delivery: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -83,45 +71,30 @@ impl MorningWorker {
     pub async fn deliver_due(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         crate::dao::generate_scheduled(&self.pool, None).await?;
         self.store.sweep().await?;
-        // Bound each batch so callbacks remain responsive even with a backlog.
+        let mut delivery_error = None;
         for _ in 0..20 {
-            let Some(offer) = self.store.claim().await? else {
+            let Some(report) = self.store.claim().await? else {
                 break;
             };
-            let messages = morning_messages(&offer.items, &offer.tomorrow, &offer.yesterday);
-            if !offer.items.is_empty() {
-                self.bot.offer(offer.recipient, offer.id, &messages).await?;
-            } else if !messages.is_empty() {
-                self.bot.send(offer.recipient, &messages).await?;
-            }
-            if offer.items.is_empty() {
-                self.store.ready_without_choice(offer.id).await?;
+            let items = PgDailyDao::new(self.pool.clone(), report.user_id)
+                .summary()
+                .await?;
+            let messages = morning_messages(&items, &report.tomorrow, &report.yesterday);
+            let result = if messages.is_empty() {
+                Ok(())
+            } else if items.is_empty() {
+                self.bot.send(report.recipient, &messages).await
             } else {
-                self.store.sent(offer.id).await?;
-            }
-        }
-        self.deliver_backlogs().await?;
-        Ok(())
-    }
-
-    async fn deliver_backlogs(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        // Polling and timer delivery run concurrently in the elected worker.
-        // Serialize follow-ups so multiple timezone groups cannot race a send.
-        let _delivery = self.backlog_delivery.lock().await;
-        for _ in 0..20 {
-            let Some((id, user_id, recipient)) = self.store.claim_backlog().await? else {
-                break;
+                self.bot
+                    .send_with_daily_summary(report.recipient, &[], &messages)
+                    .await
             };
-            let messages =
-                BacklogService::new(Arc::new(PgBacklogDao::new(self.pool.clone(), user_id)))
-                    .current_messages()
-                    .await?;
-            if !messages.is_empty() {
-                self.bot.send(recipient, &messages).await?;
+            match result {
+                Ok(()) => self.store.sent(&report.groups).await?,
+                Err(error) => delivery_error = Some(error),
             }
-            self.store.backlog_sent(id).await?;
         }
-        Ok(())
+        delivery_error.map_or(Ok(()), |error| Err(error.into()))
     }
 
     pub async fn poll(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -135,31 +108,17 @@ impl MorningWorker {
                     && callback.sender > 0
                     && callback.private_chat == Some(callback.sender)
             });
+            // Persist before command/text/voice replies to avoid replay on failure.
+            offset = update.id + 1;
+            self.store.advance(offset).await?;
             if let Some(callback) = update.callback.as_ref()
                 && today_callback.is_none()
             {
-                let text = if let Some((id, yes)) = parse_choice(&callback.data)
-                    .filter(|_| callback.private_chat == Some(callback.sender))
-                {
-                    match self.store.decide(id, callback.sender, yes).await? {
-                        Decision::Accepted(_) => {
-                            "Added tasks to Tasks of the day. Open or refresh the Mini App to see them."
-                        }
-                        Decision::Declined => "No tasks added.",
-                        Decision::Unavailable => "This offer has expired or was already answered.",
-                    }
-                } else {
-                    "This button is unavailable."
-                };
-                // The choice is already durable/idempotent. A failed callback
-                // acknowledgement must not block later updates indefinitely.
-                let _ = self.bot.answer(&callback.id, text).await;
+                let _ = self
+                    .bot
+                    .answer(&callback.id, "This button is unavailable.")
+                    .await;
             }
-            // Persist before command/text/voice side effects. If storage fails, do not
-            // send a reply that the next poll would send again. Callback choices
-            // above are durable and idempotent if this write needs a retry.
-            offset = update.id + 1;
-            self.store.advance(offset).await?;
             if let Some(callback) = today_callback {
                 let _ = self
                     .bot
@@ -201,9 +160,6 @@ impl MorningWorker {
                 self.report_command_error(message.sender, result).await;
             }
         }
-        // Decisions are committed and offsets advanced before follow-up delivery.
-        // A failed reminder retries via its lease rather than replaying a callback.
-        self.deliver_backlogs().await?;
         Ok(())
     }
 
@@ -222,23 +178,6 @@ impl MorningWorker {
             eprintln!("Bot command failed; the user can retry the command.");
         }
     }
-}
-
-fn parse_choice(data: &str) -> Option<(i64, bool)> {
-    let mut parts = data.split(':');
-    if parts.next()? != "morning" {
-        return None;
-    }
-    let id = parts.next()?.parse::<i64>().ok().filter(|id| *id > 0)?;
-    let yes = match parts.next()? {
-        "yes" => true,
-        "no" => false,
-        _ => return None,
-    };
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((id, yes))
 }
 
 /// One active poller per database. A dedicated PostgreSQL session holds the lock
@@ -302,7 +241,7 @@ pub async fn run(
                             eprintln!("Reminder alert delivery failed; will retry valid alerts.");
                         }
                         if worker.deliver_due().await.is_err() {
-                            eprintln!("Morning offer delivery failed; will retry pending offers.");
+                            eprintln!("Morning summary delivery failed; will retry valid reports.");
                         }
                     }
                 };
@@ -320,25 +259,6 @@ pub async fn run(
         tokio::select! {
             _ = stop.changed() => return,
             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn accepts_only_exact_positive_offer_choices() {
-        assert_eq!(parse_choice("morning:42:yes"), Some((42, true)));
-        assert_eq!(parse_choice("morning:42:no"), Some((42, false)));
-        for bad in [
-            "morning:0:yes",
-            "morning:-1:no",
-            "morning:1:yes:extra",
-            "other:1:yes",
-            "morning:1:maybe",
-        ] {
-            assert_eq!(parse_choice(bad), None);
         }
     }
 }

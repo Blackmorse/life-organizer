@@ -42,8 +42,8 @@ plans. PostgreSQL is the chosen relational database for persistent storage.
   required at startup for transcription and chat.
 - Daily-list finalization sends a summary to the verified user's private Telegram
   chat through the existing bot token, using reqwest with rustls. A background
-  worker sends 08:00 rollover offers and polls Telegram messages and callback
-  queries for private-chat commands and Yes/No responses. Task subcategories and implementation plans
+  worker adds eligible work at 08:00, sends the daily list and polls Telegram
+  messages and callback queries for private-chat commands. Task subcategories and implementation plans
   are not implemented yet.
 
 ### Module layout
@@ -54,8 +54,8 @@ plans. PostgreSQL is the chosen relational database for persistent storage.
 | `src/config.rs` | Read environment-based server configuration. |
 | `src/auth.rs` | Telegram initData HMAC verification, freshness checks, and signed identity extraction. |
 | `src/telegram.rs` | Outbound Telegram Bot API adapter, bounded requests, sanitized delivery errors. |
-| `src/telegram/morning.rs` | Morning-offer buttons, command-menu registration, message/callback polling and acknowledgements. |
-| `src/morning.rs` | Morning-offer orchestration, periodic delivery, command dispatch, durable update processing, singleton worker lifecycle. |
+| `src/telegram/morning.rs` | Command-menu registration, message/callback polling and acknowledgements. |
+| `src/morning.rs` | Automatic morning planning, periodic delivery, command dispatch, durable update processing, singleton worker lifecycle. |
 | `src/bot_commands.rs` | Private-chat `/today`, `/morning`, `/remind`, `/start`, and `/help` commands using user-scoped application services. |
 | `src/bot_voice.rs` | Private-chat voice transcription and shared text/voice assistant replies, escaping and splitting. |
 | `src/task_assistant.rs` | Provider-neutral voice assistant, bounded LangChain conversation, owned listing/completion/creation/move tools. |
@@ -64,7 +64,7 @@ plans. PostgreSQL is the chosen relational database for persistent storage.
 | `src/speech.rs`, `src/speech/openai.rs` | Provider-neutral speech boundary and custom LangChain OpenAI transcription tool. |
 | `src/telegram/voice.rs` | Telegram getFile resolution and bounded in-memory audio download. |
 | `src/dao/backlog.rs`, `src/service/backlog.rs` | Owned, urgency-ordered unfinished ordinary work outside today's picks. |
-| `src/dao/morning.rs` | Morning-offer storage, claiming, ownership checks, atomic acceptance, and polling offset. |
+| `src/dao/morning.rs` | Morning group storage, atomic selection, retry leases, and polling offset. |
 | `src/dao/maintenance.rs` | Explicit transactional rollover, recurring snapshot generation, and morning-offer preparation. |
 | `src/planning.rs` | IANA timezone validation and local-calendar reset/offer rules, including DST wall-time resolution. |
 | `src/dao/scheduled.rs`, `src/service/scheduled.rs`, `src/api/scheduled.rs` | Recurring templates, daily snapshots, validation, ownership, and scheduled-task routes. |
@@ -223,7 +223,7 @@ defaulting to empty when omitted. Mini App forms always send the field. Subtask
 replacement defaults omitted notes to empty, so clients must preserve notes with
 IDs and completion flags on edits, reorders, and completion writes. Archived
 ordinary task notes remain read-only until restoration. Notes are never included
-in Telegram summaries, morning offers, backlog reminders, or model tool output.
+in Telegram summaries, `/remind` replies, or model tool output.
 
 Daily POST JSON: `{"task_id":1,"timezone":"Europe/Berlin"}`; optional
 `"subtask_index":0` selects a zero-based step. Without an index, a task with
@@ -268,9 +268,8 @@ headings do not count. The footer appears once at the end, including when the re
 spans multiple messages, and is shared by finalization, `/today`, and completion
 reports. Each daily-summary chunk has a **Show /today** inline button. Tapping
 it in the user's private bot chat sends the current list, even from an older
-summary, using the same user-scoped handler as the typed command. Morning offers
-do not show daily progress.
-Morning offers share the same category/task hierarchy. All descriptions are
+summary, using the same user-scoped handler as the typed command. Morning reports
+use the same daily summary, with optional informational reminder notes. All descriptions are
 HTML-escaped, including multiline category names. The adapter uses `parse_mode: "HTML"`.
 Long summaries split at 4096 rendered UTF-16 units,
 preserving full descriptions with balanced tags and intact entities.
@@ -323,11 +322,7 @@ these routes.
   scheduled occurrences, using the same category hierarchy, completion flags,
   escaping, and message splitting as Mini App finalization. Empty lists get a
   short reply explaining how to add work. It does not select or complete tasks.
-- `/morning` resends still-valid, due, unanswered morning offers with their original
-  Yes/No buttons and live task descriptions. Completed/deleted work is filtered;
-  accepted, declined, expired, future, and informational-only groups are excluded.
-  Resending does not select work or extend expiry; old and new buttons share the
-  same idempotent decision. No available offer gets a short explanatory reply.
+- `/morning` is a compatibility alias for `/today`.
 - `/remind` sends unfinished ordinary tasks outside Tasks of the day, ordered
   Soon → Upcoming → Someday, then category ID and task ID within each urgency.
   Icon-marked urgency headings contain indented category headings with task names
@@ -337,7 +332,7 @@ these routes.
   not exclude it. Completed, scheduled, and reminder tasks never appear. An empty
   backlog gets a short reply. Future planned tasks are excluded until their 02:00
   handoff. This command changes no picks or progress.
-- `/start` and `/help` explain `/today`, `/morning`, and `/remind` and direct users to the Mini App for edits.
+- `/start` and `/help` explain `/today` and `/remind` and direct users to the Mini App for edits.
 - The elected worker registers these commands with Telegram's `setMyCommands`
   using `all_private_chats` scope at startup. Registration failure is logged
   without stopping typed commands; restarting retries menu setup.
@@ -348,7 +343,6 @@ these routes.
   ignored rather than passed to the assistant.
 - Commands reuse `DailyService::current_messages` and the owned daily DAO.
   `/remind` reuses `BacklogService::current_messages` and the owned backlog DAO.
-  `/morning` reuses `MorningStore` and the shared morning message formatter.
   Their update offset is persisted before reply delivery to avoid replaying
   commands after a storage or delivery failure. A crash between persistence and
   delivery can lose a reply; send the command again to retry.
@@ -373,12 +367,12 @@ not unselected steps; completed picks are removed from today but not replanned.
 Moving a step affects only that stable ID. Future plans reuse `tomorrow_tasks`,
 with the chosen date's 02:00 handoff instead of necessarily tomorrow. Existing
 plans for the same pick are replaced. Earlier morning-offer links are removed
-atomically so old buttons cannot restore it early. `/tomorrow-tasks` GET returns
+atomically so an earlier morning group cannot restore it early. `/tomorrow-tasks` GET returns
 only next-calendar-day plans in each saved timezone, keeping +1 highlights exact.
-Future planned tasks are excluded from backlog reminders until handoff. Usual
-morning delivery, live filtering, Yes/No acceptance, expiry and downtime rules apply.
+Future planned tasks are excluded from `/remind` until handoff. Automatic 08:00
+selection rechecks live eligibility.
 Reminder moves update `due_at` and clear selection atomically; ordinary reminder
-day-before notices and same-day offers apply, and old date snapshots cannot accept.
+day-before notices and automatic same-day selection apply.
 
 `move_task_of_the_day({"id":"...","date":"tomorrow"})` requires an exact ID
 returned by this message's daily listing and explicit
@@ -391,8 +385,8 @@ from this message's `list_active_tasks` output. Optional `subtask_index` selects
 one zero-based step; omission selects all current steps, or the parent when no
 steps exist. `date` accepts `today`, `tomorrow`, or a future `YYYY-MM-DD`. Today
 selects immediately and replies with the updated shared daily summary. Future
-planning preserves today's picks and progress and uses the existing 08:00 Yes/No
-offer flow; confirmation names the resolved date and timezone without a daily report.
+planning preserves today's picks and progress. Eligible work joins the daily list
+at 08:00 on the planned date; confirmation names the date and timezone.
 The tool reuses `PgDailyDao` selection through `DailyPlanningService`, checking
 ownership, active state, listed name/category, and step order/IDs/descriptions
 under the task row lock. Stale targets require a fresh listing. Optional `timezone`
@@ -493,27 +487,6 @@ typed text, transcripts and tool results stay in memory, though OpenAI receives 
 and listed daily task data to resolve requests. Tests use local model mocks and
 fresh PostgreSQL containers, with no live provider calls.
 
-### Morning backlog reminders
-
-Migration `0013_backlog_reminders.sql` adds durable follow-up delivery state to
-morning offers. After Yes or No commits, the bot sends the live `/remind` backlog.
-Unanswered offers wait for a decision; invalid, expired, and repeated callbacks
-do not create reminders. Empty/informational-only offers finish setup without
-buttons and immediately enable the follow-up. Empty automatic backlogs send no
-message. Failed delivery retries after a five-minute lease until the offer expires;
-each attempt resolves current tasks and picks again. Callback offsets advance
-before follow-up delivery, so delivery failure cannot replay acceptance.
-Multiple due timezone groups wait until all pending decisions finish and share
-one follow-up per local morning date.
-
-Users with unfinished ordinary work also get an 08:00 morning group when there
-is no existing current group. Timezone comes from their latest-expiring saved
-daily pick, then latest morning offer, then latest scheduled/reminder task, with
-UTC fallback if none exists. Local calendar arithmetic preserves 08:00 and the
-following 02:00 expiry through DST. Restart catches up the current valid morning
-only; no missed-day backlog is sent. Delivery state prevents routine resends after
-success, while ambiguous network failure can still duplicate a message.
-
 ### Scheduled tasks
 
 Migration `0009_scheduled_tasks.sql` adds directly user-owned `scheduled_tasks`
@@ -541,21 +514,20 @@ planning day, using `planning::daily_reset` and local calendar dates (including 
 Planning days start at 02:00; before then, the previous weekday still applies.
 An occurrence snapshots description, timezone, and steps, all initially unchecked.
 New occurrences are unselected candidates, absent from daily reads and summaries
-until the owner accepts their morning offer or adds them manually. Progress writes
+until automatic morning selection or manual addition. Progress writes
 and removal require selection.
 Owners can also explicitly select via `POST /scheduled-tasks/{template_id}/daily`
-without a body, including before 08:00, after skipping/declining offers, or after
-creating a due template. It lazily generates the current day, selects the owned
+without a body, including before 08:00 or after creating a due template. It lazily generates the current day, selects the owned
 unexpired unfinished occurrence, and unhides a removed occurrence without resetting
 its snapshot, steps, or progress. Repeated calls preserve identity and expiry.
 Off-day, completed, expired, missing, and unowned targets return `404` (invalid IDs
 return `400`). Existing occurrence snapshots determine eligibility after template
-edits; future snapshots follow the changed schedule. Morning decisions are unchanged.
+edits; future snapshots follow the changed schedule.
 Uniqueness on `(scheduled_task_id, planning_date)` prevents duplicates under
 concurrent sweeps/requests. Generation runs every 30 seconds in the existing worker,
 on scheduled daily reads, and before summary resolution. Restart catches up today's
 due candidates only; missed days are not backfilled. New due templates generate
-candidates on the next daily read, but never automatically join the daily list.
+candidates on the next daily read; manually add them if morning setup already ran.
 
 Daily responses contain `{id, scheduled_task_id, description, subtasks,
 completed, expires_at}` with expiry in Unix milliseconds. Completion accepts
@@ -572,14 +544,11 @@ Finalization includes selected visible unexpired occurrences with ordinary picks
 same SQL snapshot. Internal negative occurrence IDs separate summary groups from
 positive ordinary task IDs; API identities remain positive and use separate routes.
 Migration `0011_scheduled_morning_offers.sql` adds selection state, snapshot timezones,
-and durable `morning_offer_scheduled_items` links. Existing occurrences retain their
-selection and progress; future occurrences require opt-in. Each due planning day
-gets an 08:00 offer in its saved timezone, even without ordinary carryover. Matching
-owner/timezone/reset offers combine both types of work. Yes selects only linked,
-still-owned, unexpired, unfinished, unhidden occurrences atomically with ordinary
-picks. No leaves candidates unselected. Scheduled occurrences never carry over;
-future due days get fresh candidates regardless of previous decisions/progress.
-Candidates created after an offer is sent or answered are not added to that offer.
+and durable `morning_offer_scheduled_items` links. Each due planning day gets
+08:00 selection in its saved timezone, even without ordinary carryover. The
+worker selects still-owned, unexpired, unfinished, unhidden occurrences together
+with ordinary picks. Scheduled occurrences never carry over; future due days
+get fresh candidates regardless of previous progress.
 
 ### Reminder tasks
 
@@ -616,21 +585,17 @@ for today. Unfinished reminders remain stored and visible. Ordinary-task archive
 rules do not apply. All operations are scoped to authenticated ownership.
 
 `dao::maintenance::prepare_reminders_at` joins the same owner/timezone/reset
-morning groups as existing offers. Reminder calendar dates use the saved timezone,
-including DST and times before 02:00; unlike recurring schedules, an event at 00:30
-belongs to its calendar date. The previous date's 08:00 message lists tomorrow's
-one-time tasks with exact local time or All day, plus timezone, without selecting them. Notice-only
-groups send plain informational messages without Yes/No buttons. The event date's
-08:00 offer includes reminders with ordinary carryover and recurring candidates;
-Yes selects only today's linked, still-owned, unfinished, unchanged reminders.
-No never selects reminders. Tomorrow's notices are never accepted by today's Yes.
-Accepted reminders join daily summaries under ⏰ Reminders and expire at the
-following calendar day's 02:00; removal preserves the reminder and completion.
+morning groups as carryover. Reminder calendar dates use the saved timezone,
+including events before 02:00. The previous date's 08:00 report lists tomorrow's
+one-time tasks with exact local time or All day, plus timezone. At 08:00 on the
+event date, linked still-owned, unfinished, unchanged reminders join the daily
+list under ⏰ Reminders and expire at the following calendar day's 02:00. Removal
+preserves the reminder and completion. Tomorrow's notices remain informational.
 At expiry, completed reminders are deleted; unfinished reminders remain.
 They never recur or carry over, and there is no alert at event time.
 
 Independent bot alerts remind users of unfinished work regardless of daily
-selection or morning-offer decisions. Timed reminders alert one elapsed hour
+selection. Timed reminders alert one elapsed hour
 before `due_at`, including across midnight/DST. All-day reminders alert at saved-zone
 21:00, 23:00, and 23:55 on their calendar date. `planning::reminder_alert_window`
 owns these rules and shared DST wall-time resolution. No frontend must remain open.
@@ -662,14 +627,11 @@ Migration `0019_reminder_optional_time.sql` adds `all_day BOOLEAN NOT NULL DEFAU
 FALSE` to reminders and offer snapshots; existing times, progress, selections, and
 offer links are preserved. Restart the backend to apply it.
 
-Links snapshot exact instant/timezone and all-day mode. Rescheduling or changing
-only the time mode clears selection, preserves completion, and invalidates old
-buttons; description-only edits preserve selection.
-Deleting reminders cascades links. Candidates created after their morning group was
-sent/answered do not join that offer. The existing worker, retry lease, private-chat
-ownership, idempotent decisions and durable delivery state apply. Restart catches
-up still-valid morning groups only, without backfilling missed dates. A tomorrow
-notice is suppressed once that event date has started.
+Links snapshot exact instant, timezone, and all-day mode. Rescheduling or changing
+the time mode clears selection, preserves completion, and invalidates stale
+links. Description-only edits preserve selection. Deleting reminders cascades
+links. A reminder created after its morning group was processed can be added
+manually. A tomorrow notice is suppressed once that event date has started.
 
 Migration `0016_missed_reminders.sql` caps existing daily reminder selections;
 backend manual selection and morning acceptance enforce the same event date's
@@ -678,14 +640,13 @@ responses expose expired selections as `expires_at: null` immediately; the worke
 also clears expired selection storage, preserving unfinished reminders and deleting
 completed reminders past their due date's following 02:00 boundary.
 At the next date's 08:00, morning messages include an informational note naming
-yesterday's unfinished reminders, including ones not accepted into the daily list.
+yesterday's unfinished reminders, including ones outside the daily list.
 Durable `yesterday` offer links reuse delivery leases and sent-state deduplication.
-They are never accepted by Yes or carried into today's list. Note-only mornings
-send without buttons. Delivery rechecks ownership, completion, exact instant and
+They never carry into today's list. Note-only mornings send an informational report. Delivery rechecks ownership, completion, exact instant and
 timezone; deleted/rescheduled reminders disappear. Older missed dates are not
 backfilled, and yesterday's note is suppressed once another calendar date starts.
 
-### Morning carryover offers
+### Automatic morning planning
 
 Migration `0014_tomorrow_tasks.sql` adds `tomorrow_tasks`, independent of
 `daily_tasks`, with the same task-owned stable step identities. The tomorrow routes
@@ -695,8 +656,8 @@ match daily bodies, with optional POST `date` (`tomorrow` or `YYYY-MM-DD`, defau
 tomorrow). Explicit dates must be strictly after the saved timezone's current
 calendar date, through year 9998, using the same validator as daily moves.
 Selection changes no current daily picks or original progress, replaces each
-pick's existing future plan, and removes earlier morning-offer links so old
-buttons cannot restore replanned work early. Responses list only next-calendar-day
+pick's existing future plan, and removes earlier morning-offer links so earlier
+groups cannot restore replanned work early. Responses list only next-calendar-day
 plans as `{task_id, subtask_id, expires_at}[]`, even after a later-date save. Here
 `expires_at` is the target calendar date's 02:00 handoff instant in Unix
 milliseconds, not the end of an accepted daily pick. `planning::tomorrow_reset` uses the
@@ -707,12 +668,11 @@ The worker sweeps expired tomorrow rows before other morning preparation; lazy
 reads, removal, and expired-pick replacement also preserve work explicitly through
 `dao::maintenance::expire_picks` in the same transaction. At handoff, unfinished owned picks enter
 the same owner/timezone/reset morning group and deduplicate against carryover.
-An offer is created even with only tomorrow picks. Its 08:00 delivery, Yes/No
-decision, live completion/deletion filtering, stable step links, expiry, retry,
-and restart behavior reuse ordinary carryover. Removing future picks creates no
-offer; deleting tasks cascades, and removed steps are cleaned in the same list
-replacement transaction. Accepted picks expire at the following local 02:00.
-Expired missed dates are not backfilled. Reopen/Refresh loads bot-accepted picks.
+A group is created even with only future picks. Automatic 08:00 selection, live
+filtering, expiry, retry, and restart behavior reuse ordinary carryover. Removing
+future picks creates no morning group; deleting tasks cascades, and removed steps
+are cleaned in the same list replacement transaction. Reopen or refresh the Mini
+App to load automatically selected picks.
 
 Migration `0008_morning_offers.sql` stores the IANA timezone on each daily pick.
 Legacy picks fall back to UTC; selecting them again records the current device
@@ -722,24 +682,19 @@ Removed active picks do not create offers. `morning_offers` groups by owner,
 timezone, and reset instant; `morning_offer_items` retains stable task/step links.
 This preserves yesterday's work without keeping it in today's active list.
 
-At 08:00 local time on the reset date, the bot sends the still-unfinished work
-and any linked scheduled candidates due that day
-with Yes/No inline buttons. Rust local-calendar arithmetic and IANA timezone
-rules apply, including DST. Completed/deleted work is filtered again before
-delivery and acceptance. Empty offers send nothing. Yes atomically adds eligible
-picks with their next local 02:00 expiry; already-active picks keep their expiry.
-No consumes the offer without changing picks. Repeated choices are idempotent;
-offers expire at the following local 02:00 and cannot be accepted afterward.
-Task locks serialize acceptance with app edits/completion. Only the owning user's
-callback from their private chat is accepted, using identity returned by Telegram.
-Reopen or refresh the Mini App to load picks restored through the bot.
+At 08:00 in each saved timezone, the worker selects eligible unfinished carryover,
+planned work, scheduled occurrences, and same-day reminders. Already-active picks
+keep their expiry. The worker commits selection and the `ready` delivery state
+before contacting Telegram. All currently due groups for a user share a live daily
+summary. Groups that become due later follow their own local 08:00 schedule.
+Tomorrow's reminder notices and yesterday's missed-reminder notes share that
+report when they fit. Longer reports split at Telegram's 4096 rendered UTF-16-unit
+limit. Empty reports send nothing. The full unfinished backlog is available only
+via `/remind`.
 
-Today's suggestions, tomorrow's reminder notices, and yesterday's missed-reminder
-note share one HTML message per offer when they fit. Longer content splits only
-at Telegram's 4096 rendered UTF-16-unit limit. The final chunk always ends with
-the selection question and Yes/No buttons, explicitly applying to today's
-suggestions; informational reminder sections are never selected. `/morning`
-resends this same combined format if the first offer was skipped.
+Migration `0023_automatic_morning_planning.sql` requeues still-valid unanswered
+prompts. Previously answered or informational-only groups stay closed, and old
+Yes/No buttons no longer change picks.
 
 The backend starts a worker automatically with the existing bot token. It sweeps
 every 30 seconds and polls `getUpdates` every 2 seconds for `callback_query` and
@@ -751,14 +706,11 @@ Migration `0015_bot_poll_offsets.sql` stores polling offsets per numeric Telegra
 bot ID in `bot_poll_offsets`, so replacing a bot starts an independent cursor and
 rotating its token preserves its cursor. The unassignable legacy `bot_poll_state`
 cursor is retained but unused; the first upgraded poll may process pending updates
-again. Already-processed update IDs are ignored. Command/text/voice offsets commit
-before reply side effects; offer decisions commit before callback acknowledgement,
-so replay cannot repeat an acceptance.
-Pending deliveries use a five-minute retry lease. A network failure after Telegram
-accepted a message may produce a duplicate prompt, but its buttons still share one
-idempotent offer. All error logs omit bot URLs/tokens. Shutdown cancels the worker
-and closes its advisory-lock session. The backend must run to send reminders;
-restart catches up only offers still within their validity window.
+again. Already-processed update IDs are ignored. Offsets commit before bot replies.
+Ready reports use a five-minute retry lease and reload the current list without
+reapplying selection. A network failure after Telegram accepts a message may
+produce a duplicate report. Restart catches up only still-valid groups. Shutdown
+closes the advisory-lock session; logs omit bot URLs and tokens.
 
 Completion PUT JSON: `{"completed":true}` archives; `{"completed":false}` restores.
 This endpoint requires a boolean and rejects unknown fields. Both operations are
